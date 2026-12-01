@@ -37,6 +37,26 @@
           </button>
         </div>
 
+        <!-- Execution Engine Switcher: Native L1 Exchange (Default) vs 2-of-3 BFT CLOB -->
+        <div class="pair-selector" title="Switch between 100% Non-Custodial Native Sirius L1 Exchange and Instant 2-of-3 BFT CLOB">
+          <button
+            type="button"
+            class="pair-tab-btn"
+            :class="{ active: tradingMode === 'l1' }"
+            @click="switchTradingMode('l1')"
+          >
+            Native L1 DEX
+          </button>
+          <button
+            type="button"
+            class="pair-tab-btn"
+            :class="{ active: tradingMode === 'clob' }"
+            @click="switchTradingMode('clob')"
+          >
+            2-of-3 CLOB
+          </button>
+        </div>
+
         <div class="stat-item main-price mobile-hide">
           <span class="stat-val font-mono stat-price-white">{{ formatCleanPrice(currentPrice) }}</span>
           <span class="stat-change" :class="lastTradeSide === 'buy' ? 'up' : 'down'">+4.16%</span>
@@ -61,14 +81,24 @@
       <div class="header-right">
         <!-- User Active Wallet & Tradeable Balance Area (Desktop) -->
         <div class="wallet-balance-area font-mono mobile-hide" v-if="activeAccount">
-          <template v-if="isClobBalanceLoaded || hasCachedClobBalance">
-            <span class="bal-val text-emerald-400" title="Tradeable XPX">{{ totalAvailableXpx.toLocaleString(undefined, { minimumFractionDigits: 0, maximumFractionDigits: 2 }) }} XPX</span>
+          <template v-if="isNativeL1Mode ? isOnChainFetched : (isClobBalanceLoaded || hasCachedClobBalance)">
+            <span class="bal-val text-emerald-400" :title="isNativeL1Mode ? 'Main Wallet XPX (Direct L1)' : 'Tradeable XPX'">{{ totalAvailableXpx.toLocaleString(undefined, { minimumFractionDigits: 0, maximumFractionDigits: 2 }) }} XPX</span>
             <span class="bal-sep">•</span>
-            <span v-if="isBnbPair" class="bal-val text-emerald-400" title="Tradeable BNB">{{ totalAvailableBnb.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 4 }) }} BNB</span>
-            <span v-else class="bal-val text-emerald-400" title="Tradeable USDT">${{ totalAvailableUsdt.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 }) }} USDT</span>
+            <span v-if="isBnbPair" class="bal-val text-emerald-400" :title="isNativeL1Mode ? 'Main Wallet BNB (Direct L1)' : 'Tradeable BNB'">{{ totalAvailableBnb.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 4 }) }} BNB</span>
+            <span v-else class="bal-val text-emerald-400" :title="isNativeL1Mode ? 'Main Wallet USDT (Direct L1)' : 'Tradeable USDT'">${{ totalAvailableUsdt.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 }) }} USDT</span>
           </template>
           <span v-else class="bal-val text-slate-400" title="Syncing trading account balance">Syncing balance...</span>
           <span class="bal-sep">•</span>
+          <button
+            v-if="isNativeL1Mode"
+            type="button"
+            class="header-action-pill pill-activated"
+            disabled
+            title="100% Non-Custodial Native Sirius L1 Exchange (catapult.plugins.exchange) — Trades directly from your Main Wallet with zero validators and zero multisig."
+          >
+            L1 Direct Wallet
+          </button>
+          <template v-else>
           <button
             v-if="hasSmartTradingAccount"
             type="button"
@@ -122,6 +152,7 @@
           >
             Withdraw
           </button>
+          </template>
         </div>
 
         <!-- Direct Faucet Button (Testnet only) -->
@@ -589,7 +620,7 @@
             <div class="flex justify-between items-center mb-1 text-xs font-mono form-label-row">
               <label class="text-slate-300">Amount</label>
               <span class="text-emerald-400 font-semibold" title="Available Tradeable Balance">
-                Available: {{ (!activeAccount || isClobBalanceLoaded || hasCachedClobBalance) ? (orderSide === 'buy' ? (isBnbPair ? totalAvailableBnb.toFixed(4) + ' BNB' : '$' + totalAvailableUsdt.toFixed(2) + ' USDT') : (totalAvailableXpx.toLocaleString() + ' XPX')) : '...' }}
+                Available: {{ (!activeAccount || (isNativeL1Mode ? isOnChainFetched : (isClobBalanceLoaded || hasCachedClobBalance))) ? (orderSide === 'buy' ? (isBnbPair ? totalAvailableBnb.toFixed(4) + ' BNB' : '$' + totalAvailableUsdt.toFixed(2) + ' USDT') : (totalAvailableXpx.toLocaleString() + ' XPX')) : '...' }}
               </span>
             </div>
             <div class="input-box">
@@ -784,6 +815,16 @@
 
           <div v-if="activeAccount" class="mobile-action-pills">
             <button
+              v-if="isNativeL1Mode"
+              type="button"
+              class="header-action-pill pill-activated"
+              disabled
+              title="100% Non-Custodial Native Sirius L1 Exchange — Trades execute directly from your Main Wallet."
+            >
+              L1 Direct Wallet
+            </button>
+            <template v-else>
+            <button
               v-if="hasSmartTradingAccount"
               type="button"
               class="header-action-pill pill-activated"
@@ -836,6 +877,7 @@
             >
               Withdraw
             </button>
+            </template>
           </div>
 
           <div v-if="activeAccount && hasSmartTradingAccount && pendingSettlementNotice" class="pending-settle-banner mobile-pending-banner mt-2">
@@ -1614,6 +1656,10 @@ import {
   formatSettlementCountdown,
 } from '../clobConfig';
 import {
+  buildAndSignL1TxPlan,
+  announceSignedL1Tx,
+} from '../nativeL1Exchange';
+import {
   createChart,
   ColorType,
   CrosshairMode,
@@ -1630,6 +1676,8 @@ import {
 // --- Testnet 2 & Mainnet Multi-Chain Relayer Constants (Reactive & Fail-Closed on Mainnet) ---
 const clobApiBase = computed(() => getClobApiBase(getActiveNetworkId(), activeAccount.value?.address));
 const isClobEndpointReady = computed(() => Boolean(clobApiBase.value));
+const tradingMode = ref<'clob' | 'l1'>('l1');
+const isNativeL1Mode = computed(() => tradingMode.value === 'l1');
 const router = useRouter();
 const route = useRoute();
 
@@ -1946,16 +1994,18 @@ const tradingAccountInfo = ref<any>(null);
 const isTradingAccountStatusLoaded = ref<boolean>(false);
 
 const totalAvailableXpx = computed(() => {
-  const base = userXpxBalance.value;
+  const base = isNativeL1Mode.value ? onChainXpx.value : userXpxBalance.value;
   return Math.max(0, parseFloat((base - 0.2).toFixed(6))); // Reserve 0.2 XPX for L1 network gas
 });
 
 const totalAvailableUsdt = computed(() => {
-  return parseFloat(userUsdtBalance.value.toFixed(2));
+  const base = isNativeL1Mode.value ? onChainUsdt.value : userUsdtBalance.value;
+  return parseFloat(base.toFixed(2));
 });
 
 const totalAvailableBnb = computed(() => {
-  return parseFloat(userBnbBalance.value.toFixed(6));
+  const base = isNativeL1Mode.value ? onChainBnb.value : userBnbBalance.value;
+  return parseFloat(base.toFixed(6));
 });
 
 // Total tradeable spending check across entire unified balance
@@ -3871,7 +3921,7 @@ async function handleTradeButtonClick() {
     router.push("/wallets");
     return;
   }
-  if (!hasSmartTradingAccount.value) {
+  if (!isNativeL1Mode.value && !hasSmartTradingAccount.value) {
     if (isTradingAccountPending.value) {
       showToast(
         "Smart Trading Account Confirming",
@@ -3968,6 +4018,62 @@ async function submitOrder() {
   }
 
   isSubmitting.value = true;
+  if (!clobApiBase.value) {
+    showToast('Mainnet Not Configured', 'Mainnet CLOB Gateway URL is not configured yet.', 'warning', 5000);
+    isSubmitting.value = false;
+    return;
+  }
+
+  // Native Sirius L1 Exchange Mode (catapult.plugins.exchange — Direct Main Wallet, Zero Validators)
+  if (isNativeL1Mode.value) {
+    try {
+      const pairParam = (selectedPair.value || 'XPX/USDT').toLowerCase().replace('/', '_');
+      const l1Side = orderSide.value === 'sell' ? 'SELL' : 'BUY';
+      const l1OrderType = orderType.value === 'Market' ? 'MARKET' : 'LIMIT';
+      const quoteRes = await fetch(`${clobApiBase.value}/api/l1-exchange/quote`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          pair: pairParam,
+          side: l1Side,
+          orderType: l1OrderType,
+          baseAmount: currentExecAmount,
+          limitPrice: l1OrderType === 'MARKET' ? null : currentExecPrice,
+          takerPublicKey: signer.publicKey,
+        }),
+      });
+      const quote = await quoteRes.json();
+      if (!quote.ok || !quote.txPlan || !Array.isArray(quote.txPlan.transactions) || quote.txPlan.transactions.length === 0) {
+        const msg = quote.error || (Array.isArray(quote.warnings) && quote.warnings[0]) || 'Unable to route Native L1 order.';
+        showToast('Native L1 Order Rejected', msg, 'warning', 7000);
+        return;
+      }
+
+      const signedTx = buildAndSignL1TxPlan(signer, quote.txPlan);
+      const annRes = await announceSignedL1Tx(clobApiBase.value, signedTx, pairParam);
+      if (annRes.ok) {
+        const legsCount = quote.summary?.makerCount || 0;
+        const willPost = Boolean(quote.summary?.willPostRemainder);
+        const desc =
+          legsCount > 0 && willPost
+            ? `Swept ${legsCount} L1 maker(s) + posted remaining limit order directly on Sirius L1 (~15s confirmation).`
+            : legsCount > 0
+              ? `Matched ${legsCount} L1 maker(s) atomically on Sirius L1 (~15s confirmation).`
+              : `Resting ${l1Side} limit order broadcast directly to Sirius L1 (~15s confirmation).`;
+        showToast('Native L1 Order Broadcast', desc, 'success', 7000, signedTx.hash);
+        orderAmount.value = 0;
+        setTimeout(() => { syncFromNode().catch(() => {}); }, 2500);
+      } else {
+        showToast('Native L1 Broadcast Failed', annRes.error || 'L1 announce failed', 'error', 7000);
+      }
+    } catch (err: any) {
+      showToast('Native L1 Error', err?.message || 'Failed to sign/broadcast Native L1 order', 'error', 7000);
+    } finally {
+      isSubmitting.value = false;
+    }
+    return;
+  }
+
   const now = Date.now();
   const nonce = generateSecureNonce(now);
   const expiry = now + PASSWORD_EXPIRY_MS;
@@ -3979,12 +4085,6 @@ async function submitOrder() {
   const netId = getActiveNetworkId();
   const orderMsg = `${netId}:SiriusCLOB-v1:ORDER:${normPair}:${normSide}:${normType}:${priceStr}:${amountStr}:${nonce}:${expiry}`;
   const signature = signer.signData(orderMsg);
-
-  if (!clobApiBase.value) {
-    showToast('Mainnet Not Configured', 'Mainnet CLOB Gateway URL is not configured yet.', 'warning', 5000);
-    isSubmitting.value = false;
-    return;
-  }
   try {
     const res = await fetch(`${clobApiBase.value}/api/clob/order`, {
       method: 'POST',
@@ -4118,6 +4218,41 @@ async function cancelOrder(id: number) {
     return;
   }
 
+  // Native Sirius L1 Exchange Mode: cancel on-chain RemoveExchangeOfferTransaction
+  if (isNativeL1Mode.value) {
+    try {
+      const targetOrd = myOpenOrders.value.find((o) => String(o.id) === String(id));
+      const sideStr = String(targetOrd?.side || '').toUpperCase() === 'SELL' ? 'SELL' : 'BUY';
+      const pairParam = (selectedPair.value || 'XPX/USDT').toLowerCase().replace('/', '_');
+      const planRes = await fetch(`${clobApiBase.value}/api/l1-exchange/cancel-plan`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          account: signer.publicKey,
+          pair: pairParam,
+          side: sideStr,
+        }),
+      });
+      const plan = await planRes.json();
+      if (!plan.ok || !plan.txPlan) {
+        showToast('L1 Cancel Failed', plan.error || 'Active L1 offer not found', 'warning');
+        return;
+      }
+      const signedCancel = buildAndSignL1TxPlan(signer, plan.txPlan);
+      const annRes = await announceSignedL1Tx(clobApiBase.value, signedCancel, pairParam);
+      if (annRes.ok) {
+        myOpenOrders.value = myOpenOrders.value.filter((o) => String(o.id) !== String(id));
+        showToast('L1 Cancel Broadcast', `RemoveExchangeOffer sent to Sirius L1 (~15s refund to Main Wallet).`, 'info', 6000, signedCancel.hash);
+        setTimeout(() => { syncFromNode().catch(() => {}); }, 2500);
+      } else {
+        showToast('L1 Cancel Failed', annRes.error || 'Broadcast failed', 'error');
+      }
+    } catch (err: any) {
+      showToast('L1 Cancel Failed', err?.message || 'Unable to cancel L1 offer', 'error');
+    }
+    return;
+  }
+
   const now = Date.now();
   const nonce = generateSecureNonce(now);
   const expiry = now + PASSWORD_EXPIRY_MS;
@@ -4169,6 +4304,13 @@ async function cancelAllOrders() {
     pendingAction.value = 'cancelAll';
     showPasswordModal.value = true;
     passwordError.value = '';
+    return;
+  }
+
+  if (isNativeL1Mode.value) {
+    for (const ord of [...myOpenOrders.value]) {
+      await cancelOrder(ord.id);
+    }
     return;
   }
 
@@ -4305,8 +4447,11 @@ async function fetchRealCandles(tf?: ChartInterval) {
   if (!clobApiBase.value) return;
   const targetTf = tf || activeInterval.value;
   const pairParam = selectedPair.value.toLowerCase().replace('/', '_');
+  const endpoint = isNativeL1Mode.value
+    ? `${clobApiBase.value}/api/l1-exchange/candles?pair=${pairParam}&interval=${targetTf}&limit=200`
+    : `${clobApiBase.value}/api/clob/candles?pair=${pairParam}&interval=${targetTf}&limit=200`;
   try {
-    const res = await fetch(`${clobApiBase.value}/api/clob/candles?pair=${pairParam}&interval=${targetTf}&limit=200`);
+    const res = await fetch(endpoint);
     if (res.ok) {
       const data = await res.json();
       if (data.ok && Array.isArray(data.candles) && data.candles.length > 0) {
@@ -4535,7 +4680,8 @@ function getClobWsUrl(): string {
   if (!wsBase) return '';
   const pairParam = selectedPair.value.toLowerCase().replace('/', '_');
   const pubKey = activeAccount.value?.publicKey || '';
-  const qs = `pair=${encodeURIComponent(pairParam)}${pubKey ? `&publicKey=${encodeURIComponent(pubKey)}` : ''}`;
+  const modeParam = tradingMode.value === 'l1' ? 'l1' : 'clob';
+  const qs = `mode=${modeParam}&pair=${encodeURIComponent(pairParam)}${pubKey ? `&publicKey=${encodeURIComponent(pubKey)}` : ''}`;
   return `${wsBase}/ws/clob?${qs}`;
 }
 
@@ -4544,8 +4690,34 @@ function sendWsSubscribe() {
   const pairParam = selectedPair.value.toLowerCase().replace('/', '_');
   const pubKey = activeAccount.value?.publicKey || '';
   try {
-    clobWs.send(JSON.stringify({ type: 'subscribe', pair: pairParam, publicKey: pubKey || undefined }));
+    clobWs.send(JSON.stringify({
+      type: 'subscribe',
+      mode: tradingMode.value === 'l1' ? 'l1' : 'clob',
+      pair: pairParam,
+      publicKey: pubKey || undefined,
+    }));
   } catch (_) {}
+}
+
+function switchTradingMode(mode: 'clob' | 'l1') {
+  if (tradingMode.value === mode) return;
+  tradingMode.value = mode;
+  lastDepthSig = '';
+  lastTradesSig = '';
+  lastOpenOrdersSig = '';
+  prevAskDepthMap.clear();
+  prevBidDepthMap.clear();
+  myOpenOrders.value = [];
+  sendWsSubscribe();
+  syncFromNode().catch(() => {});
+  showToast(
+    mode === 'l1' ? 'Native L1 DEX Active' : '2-of-3 CLOB Active',
+    mode === 'l1'
+      ? '100% non-custodial Sirius L1 Exchange (catapult.plugins.exchange). Trades execute directly from your Main Wallet.'
+      : 'Instant sub-second matching via 2-of-3 BFT CLOB cluster.',
+    'info',
+    4500
+  );
 }
 
 function applyDepthPayload(data: any, pairParam: string) {
@@ -4660,12 +4832,19 @@ function connectClobWs() {
         const msg = JSON.parse(String(evt.data || '{}'));
         const activePairParam = selectedPair.value.toLowerCase().replace('/', '_');
         if (msg.market && msg.market !== activePairParam) return;
-        if (msg.type === 'snapshot') {
+        if (msg.type === 'snapshot' && !isNativeL1Mode.value) {
           if (msg.depth) applyDepthPayload(msg.depth, activePairParam);
           if (Array.isArray(msg.trades)) applyTradesPayload(msg.trades, activePairParam);
-        } else if (msg.type === 'depth' && msg.data) {
+        } else if (msg.type === 'depth' && msg.data && !isNativeL1Mode.value) {
           applyDepthPayload(msg.data, activePairParam);
-        } else if (msg.type === 'trades' && Array.isArray(msg.data)) {
+        } else if (msg.type === 'trades' && Array.isArray(msg.data) && !isNativeL1Mode.value) {
+          applyTradesPayload(msg.data, activePairParam);
+        } else if (msg.type === 'l1_snapshot' && isNativeL1Mode.value) {
+          if (msg.depth) applyDepthPayload(msg.depth, activePairParam);
+          if (Array.isArray(msg.trades)) applyTradesPayload(msg.trades, activePairParam);
+        } else if (msg.type === 'l1_depth' && msg.data && isNativeL1Mode.value) {
+          applyDepthPayload(msg.data, activePairParam);
+        } else if (msg.type === 'l1_trades' && Array.isArray(msg.data) && isNativeL1Mode.value) {
           applyTradesPayload(msg.data, activePairParam);
         } else if (msg.type === 'user_event') {
           syncFromNode().catch(() => {});
@@ -4754,6 +4933,59 @@ async function syncFromNode() {
   };
 
   try {
+    // Native Sirius L1 Exchange Mode sync path
+    if (isNativeL1Mode.value) {
+      const [
+        ,
+        l1DepthRes,
+        l1TradesRes,
+        ,
+        l1TickerRes,
+        l1OffersRes,
+      ] = await Promise.allSettled([
+        fetchOnChainBalances(),
+        fetchJsonSafe(`${clobApiBase.value}/api/l1-exchange/depth?pair=${pairParam}`),
+        fetchJsonSafe(`${clobApiBase.value}/api/l1-exchange/trades?pair=${pairParam}&limit=100`),
+        fetchRealCandles(activeInterval.value),
+        fetchJsonSafe(`${clobApiBase.value}/api/l1-exchange/ticker?pair=${pairParam}`),
+        pubKey ? fetchJsonSafe(`${clobApiBase.value}/api/l1-exchange/offers?account=${pubKey}&pair=${pairParam}`) : Promise.resolve({ ok: true, status: 200, data: { offers: [] } }),
+      ]);
+
+      if (selectedPair.value !== pairAtStart || myGen !== syncGeneration || !isNativeL1Mode.value) {
+        return;
+      }
+
+      if (l1DepthRes.status === 'fulfilled' && l1DepthRes.value.ok && l1DepthRes.value.data) {
+        applyDepthPayload(l1DepthRes.value.data, pairParam);
+      }
+      if (l1TradesRes.status === 'fulfilled' && l1TradesRes.value.ok && Array.isArray(l1TradesRes.value.data?.trades)) {
+        applyTradesPayload(l1TradesRes.value.data.trades, pairParam);
+      }
+      if (l1TickerRes.status === 'fulfilled' && l1TickerRes.value.ok && l1TickerRes.value.data?.ok) {
+        const tk = l1TickerRes.value.data;
+        if (tk.high24h) high24h.value = Number(tk.high24h);
+        if (tk.low24h) low24h.value = Number(tk.low24h);
+        if (typeof tk.volumeBase24h === 'number') volume24h.value = Math.round(tk.volumeBase24h);
+      }
+      if (l1OffersRes.status === 'fulfilled' && l1OffersRes.value.ok && Array.isArray(l1OffersRes.value.data?.offers)) {
+        const rawL1 = l1OffersRes.value.data.offers;
+        const openSig = `l1:${pairParam}:${pubKey}:${rawL1.length}:${rawL1.map((o: any) => `${o.dexSide}:${o.amountAtomic}`).join(',')}`;
+        if (openSig !== lastOpenOrdersSig) {
+          lastOpenOrdersSig = openSig;
+          myOpenOrders.value = rawL1.map((o: any, idx: number) => ({
+            id: o.catapultType === 0 ? 100001 + idx : 200001 + idx,
+            type: 'L1 Limit',
+            side: o.dexSide === 'SELL' ? 'Sell' : 'Buy',
+            price: Number(o.priceQuotePerXpx),
+            amount: Number(o.remainingXpxFloat),
+            filled: `${o.filledPct || 0}%`,
+            status: `L1 Open (${o.blocksRemaining ?? '?'} blk)`,
+          }));
+        }
+      }
+      return;
+    }
+
     // Run all independent market + account requests in parallel (cuts 10-call waterfall by ~5-8x!)
     const [
       ,
