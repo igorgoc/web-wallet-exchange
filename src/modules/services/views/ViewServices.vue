@@ -27,7 +27,7 @@
           <router-link :to="{ name: 'ViewServicesClobExchange' }" class='mx-auto '>
             <img src="@/assets/img/navi/icon-exchange.svg"
               class="ml-auto mr-auto mt-4 mb-3 h-18 w-18">
-            <div class='text-center text-xs font-semibold text-blue-400'>SiriusCLOB DEX</div>
+            <div class='text-center text-xs font-semibold text-blue-400'>Sirius L1 DEX</div>
           </router-link>
           <div class="mx-auto" v-if="networkState.currentNetworkProfileConfig?.supportedEntities.find(entity=>entity.type==TransactionType.PLACE_SDA_EXCHANGE_OFFER)" @click="toggle">
             <img src="@/assets/img/navi/icon-exchange.svg"

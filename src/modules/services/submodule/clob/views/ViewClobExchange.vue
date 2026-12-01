@@ -51,13 +51,13 @@
           <span class="stat-change" :class="lastTradeSide === 'buy' ? 'up' : 'down'">{{ isTwoHopPair ? '1-Block 2-Hop' : 'Native L1' }}</span>
         </div>
 
-        <!-- Pillar 1: 2-of-3 BFT Cryptographically Signed Fair-Price Oracle Badge -->
+        <!-- Pillar 1: Verified Fair-Price Oracle Indicator -->
         <div
           v-if="bftOracle && bftOracle.markPrice > 0"
           class="stat-item mobile-hide"
-          :title="`2-of-3 BFT Signed Fair Price (${bftOracle.quorumCount}/${bftOracle.quorumTotal} Ed25519 validators verified) • Source: ${bftOracle.source}`"
+          :title="`Verified Fair Price (${bftOracle.quorumCount}/${bftOracle.quorumTotal} oracle nodes signed) • Source: ${bftOracle.source}`"
         >
-          <span class="stat-lbl text-emerald-400">BFT Fair ({{ bftOracle.quorumCount }}/{{ bftOracle.quorumTotal }} ✓)</span>
+          <span class="stat-lbl text-emerald-400">Fair Price ({{ bftOracle.quorumCount }}/{{ bftOracle.quorumTotal }} ✓)</span>
           <span class="stat-val font-mono text-emerald-300">{{ formatCleanPrice(bftOracle.markPrice) }}</span>
         </div>
 
@@ -93,7 +93,7 @@
             type="button"
             class="header-action-pill pill-activated"
             disabled
-            title="100% Non-Custodial Sirius Native L1 DEX (catapult.plugins.exchange) — Trades execute directly from your Main Wallet with 2-of-3 BFT Fair-Price & Gasless Onboarding behind the scenes."
+            title="100% Non-Custodial Sirius Native L1 Exchange (catapult.plugins.exchange) — Trades execute directly from your Main Wallet."
           >
             L1 Direct Wallet
           </button>
@@ -113,7 +113,7 @@
         </button>
 
         <!-- Small Dot Connection Indicator -->
-        <div class="conn-dot-container flex-shrink-0" :title="isConnected ? 'Connected to SiriusCLOB' : 'Offline'">
+        <div class="conn-dot-container flex-shrink-0" :title="isConnected ? 'Connected to Sirius L1 DEX' : 'Offline'">
           <span class="conn-dot" :class="isConnected ? 'online' : 'offline'"></span>
         </div>
       </div>
@@ -125,7 +125,7 @@
       class="mx-1 mt-1 mb-1 px-4 py-2.5 rounded-lg border border-amber-400/70 bg-amber-500/15 text-amber-200 text-xs flex items-center justify-between gap-3"
     >
       <div>
-        <strong class="text-amber-300">Sirius Mainnet CLOB Gateway Not Yet Configured:</strong>
+        <strong class="text-amber-300">Sirius Mainnet L1 Exchange Gateway Not Yet Configured:</strong>
         Your Mainnet wallet is protected by our fail-closed network guard and will never connect to Testnet 2. Configure <code>VITE_CLOB_MAINNET_API_URL</code> (HTTPS) once your Mainnet gateway domain is live.
       </div>
     </div>
@@ -604,7 +604,7 @@
 
           <!-- Pillar 3: Gasless 0-XPX Onboarding Banner -->
           <div v-if="isGaslessEligible" class="mb-2 px-2.5 py-1.5 rounded bg-cyan-950/50 border border-cyan-500/35 text-[11px] text-cyan-200">
-            ⚡ <strong>Gasless Onboarding Active:</strong> 0 XPX needed — 2-of-3 BFT Sponsor covers gas (0.25 XPX deducted from your trade).
+            ⚡ <strong>Gasless Onboarding Active:</strong> 0 XPX needed — network gas is sponsored (0.25 XPX deducted from your trade).
           </div>
 
           <!-- Pillar 1: Inline Fat-Finger Protection Alert -->
@@ -613,7 +613,7 @@
             class="mb-2 px-2.5 py-1.5 rounded text-[11px] font-medium"
             :class="fatFingerCheck.severity === 'block' ? 'bg-rose-950/70 border border-rose-500/50 text-rose-200' : 'bg-amber-950/60 border border-amber-500/40 text-amber-200'"
           >
-            ⚠️ <strong>Fat-Finger Guard:</strong> Price is <strong>{{ fatFingerCheck.worsePct }}%</strong> worse than 2-of-3 BFT Fair Price ({{ formatCleanPrice(fatFingerCheck.fairPrice) }}).
+            ⚠️ <strong>Fat-Finger Guard:</strong> Price is <strong>{{ fatFingerCheck.worsePct }}%</strong> worse than Fair Price ({{ formatCleanPrice(fatFingerCheck.fairPrice) }}).
           </div>
 
           <!-- Order Summary -->
@@ -796,7 +796,7 @@
               L1 Direct Wallet
             </button>
             <span v-if="bftOracle && bftOracle.markPrice > 0" class="text-[11px] font-mono text-emerald-300 ml-auto">
-              BFT Fair: {{ formatCleanPrice(bftOracle.markPrice) }} ({{ bftOracle.quorumCount }}/{{ bftOracle.quorumTotal }} ✓)
+              Fair: {{ formatCleanPrice(bftOracle.markPrice) }} ({{ bftOracle.quorumCount }}/{{ bftOracle.quorumTotal }} ✓)
             </span>
           </div>
         </div>
@@ -1343,13 +1343,13 @@
       </div>
     </div>
 
-    <!-- Pillar 1: 2-of-3 BFT Fair-Price Fat-Finger Protection Confirmation Modal -->
+    <!-- Pillar 1: Fair-Price Fat-Finger Protection Confirmation Modal -->
     <div v-if="showFatFingerModal" class="modal-overlay" @click.self="showFatFingerModal = false">
       <div class="modal-card">
         <div class="modal-header">
           <div class="modal-title">
             <span class="modal-icon">⚠️</span>
-            <span>BFT Fat-Finger Protection</span>
+            <span>Fat-Finger Protection</span>
           </div>
           <button class="modal-close" @click="showFatFingerModal = false">✕</button>
         </div>
@@ -1358,11 +1358,11 @@
             Your <strong>{{ orderSide.toUpperCase() }} {{ selectedPair }}</strong> limit price of
             <strong class="font-mono text-amber-300">{{ formatCleanPrice(orderPrice) }} {{ quoteSymbol }}</strong>
             is <strong class="text-rose-400">{{ fatFingerCheck.worsePct }}% worse</strong> than the
-            2-of-3 BFT Cryptographically Verified Fair Price:
+            verified Fair Price:
           </p>
           <div class="summary-box mb-3 text-xs">
             <div class="summary-row flex justify-between">
-              <span class="text-slate-400">2-of-3 BFT Fair Price</span>
+              <span class="text-slate-400">Verified Fair Price</span>
               <span class="font-mono text-emerald-300 font-bold">{{ formatCleanPrice(fatFingerCheck.fairPrice) }} {{ quoteSymbol }}</span>
             </div>
             <div class="summary-row flex justify-between">
@@ -1641,8 +1641,8 @@ import {
 // --- Testnet 2 & Mainnet Multi-Chain Relayer Constants (Reactive & Fail-Closed on Mainnet) ---
 const clobApiBase = computed(() => getClobApiBase(getActiveNetworkId(), activeAccount.value?.address));
 const isClobEndpointReady = computed(() => Boolean(clobApiBase.value));
-const tradingMode = ref<'clob' | 'l1'>('l1');
-const isNativeL1Mode = computed(() => tradingMode.value === 'l1');
+const tradingMode = ref<'l1'>('l1');
+const isNativeL1Mode = computed(() => true);
 const router = useRouter();
 const route = useRoute();
 
@@ -4805,27 +4805,6 @@ function sendWsSubscribe() {
       publicKey: pubKey || undefined,
     }));
   } catch (_) {}
-}
-
-function switchTradingMode(mode: 'clob' | 'l1') {
-  if (tradingMode.value === mode) return;
-  tradingMode.value = mode;
-  lastDepthSig = '';
-  lastTradesSig = '';
-  lastOpenOrdersSig = '';
-  prevAskDepthMap.clear();
-  prevBidDepthMap.clear();
-  myOpenOrders.value = [];
-  sendWsSubscribe();
-  syncFromNode().catch(() => {});
-  showToast(
-    mode === 'l1' ? 'Native L1 DEX Active' : '2-of-3 CLOB Active',
-    mode === 'l1'
-      ? '100% non-custodial Sirius L1 Exchange (catapult.plugins.exchange). Trades execute directly from your Main Wallet.'
-      : 'Instant sub-second matching via 2-of-3 BFT CLOB cluster.',
-    'info',
-    4500
-  );
 }
 
 function applyDepthPayload(data: any, pairParam: string) {

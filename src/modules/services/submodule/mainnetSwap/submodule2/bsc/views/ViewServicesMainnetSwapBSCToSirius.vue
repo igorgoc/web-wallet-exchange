@@ -195,7 +195,7 @@
                   </button>
 
                   <router-link :to="{ name: 'ViewServicesClobExchange' }" class="px-4 py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-bold shadow-sm transition-all flex items-center cursor-pointer">
-                    <span>📈 Go to CLOB DEX</span>
+                    <span>📈 Go to L1 DEX</span>
                   </router-link>
                 </div>
 

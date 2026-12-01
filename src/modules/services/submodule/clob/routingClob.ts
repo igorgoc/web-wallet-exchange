@@ -6,7 +6,7 @@ export const ClobRoutes: RouteRecordRaw[] = [
     name: 'ViewServicesClobExchange',
     component: () => import('@/modules/services/submodule/clob/views/ViewClobExchange.vue'),
     meta: {
-      title: 'SiriusCLOB DEX',
+      title: 'Sirius L1 DEX',
     },
   },
 ];
