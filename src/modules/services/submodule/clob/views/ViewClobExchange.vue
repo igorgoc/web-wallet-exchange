@@ -17,7 +17,7 @@
           <span>Wallet</span>
         </button>
 
-        <!-- Trading Pair Switcher (XPX/USDT & XPX/BNB) -->
+        <!-- Trading Pair Switcher (XPX/USDT, XPX/BNB & 2-Hop Atomic BNB/USDT) -->
         <div class="pair-selector">
           <button 
             type="button"
@@ -35,31 +35,30 @@
           >
             XPX / BNB
           </button>
-        </div>
-
-        <!-- Execution Engine Switcher: Native L1 Exchange (Default) vs 2-of-3 BFT CLOB -->
-        <div class="pair-selector" title="Switch between 100% Non-Custodial Native Sirius L1 Exchange and Instant 2-of-3 BFT CLOB">
-          <button
+          <button 
             type="button"
-            class="pair-tab-btn"
-            :class="{ active: tradingMode === 'l1' }"
-            @click="switchTradingMode('l1')"
+            class="pair-tab-btn" 
+            :class="{ active: selectedPair === 'BNB/USDT' }"
+            @click="switchPair('BNB/USDT')"
+            title="2-Hop Atomic Swap: USDT ↔ XPX ↔ BNB in 1 signature & 1 block"
           >
-            Native L1 DEX
-          </button>
-          <button
-            type="button"
-            class="pair-tab-btn"
-            :class="{ active: tradingMode === 'clob' }"
-            @click="switchTradingMode('clob')"
-          >
-            2-of-3 CLOB
+            BNB / USDT <span class="text-[9px] text-emerald-400 font-bold ml-0.5">2-HOP</span>
           </button>
         </div>
 
         <div class="stat-item main-price mobile-hide">
           <span class="stat-val font-mono stat-price-white">{{ formatCleanPrice(currentPrice) }}</span>
-          <span class="stat-change" :class="lastTradeSide === 'buy' ? 'up' : 'down'">+4.16%</span>
+          <span class="stat-change" :class="lastTradeSide === 'buy' ? 'up' : 'down'">{{ isTwoHopPair ? '1-Block 2-Hop' : 'Native L1' }}</span>
+        </div>
+
+        <!-- Pillar 1: 2-of-3 BFT Cryptographically Signed Fair-Price Oracle Badge -->
+        <div
+          v-if="bftOracle && bftOracle.markPrice > 0"
+          class="stat-item mobile-hide"
+          :title="`2-of-3 BFT Signed Fair Price (${bftOracle.quorumCount}/${bftOracle.quorumTotal} Ed25519 validators verified) • Source: ${bftOracle.source}`"
+        >
+          <span class="stat-lbl text-emerald-400">BFT Fair ({{ bftOracle.quorumCount }}/{{ bftOracle.quorumTotal }} ✓)</span>
+          <span class="stat-val font-mono text-emerald-300">{{ formatCleanPrice(bftOracle.markPrice) }}</span>
         </div>
 
         <div class="stat-sep mobile-hide"></div>
@@ -74,85 +73,30 @@
         </div>
         <div class="stat-item mobile-hide">
           <span class="stat-lbl">24h Volume</span>
-          <span class="stat-val font-mono">{{ volume24h.toLocaleString() }} XPX</span>
+          <span class="stat-val font-mono">{{ volume24h.toLocaleString() }} {{ baseSymbol }}</span>
         </div>
       </div>
 
       <div class="header-right">
-        <!-- User Active Wallet & Tradeable Balance Area (Desktop) -->
+        <!-- User Active Wallet & Main Wallet Direct L1 Balances (Desktop) -->
         <div class="wallet-balance-area font-mono mobile-hide" v-if="activeAccount">
-          <template v-if="isNativeL1Mode ? isOnChainFetched : (isClobBalanceLoaded || hasCachedClobBalance)">
-            <span class="bal-val text-emerald-400" :title="isNativeL1Mode ? 'Main Wallet XPX (Direct L1)' : 'Tradeable XPX'">{{ totalAvailableXpx.toLocaleString(undefined, { minimumFractionDigits: 0, maximumFractionDigits: 2 }) }} XPX</span>
+          <template v-if="isOnChainFetched">
+            <span class="bal-val text-emerald-400" title="Main Wallet XPX (Direct L1)">{{ totalAvailableXpx.toLocaleString(undefined, { minimumFractionDigits: 0, maximumFractionDigits: 2 }) }} XPX</span>
             <span class="bal-sep">•</span>
-            <span v-if="isBnbPair" class="bal-val text-emerald-400" :title="isNativeL1Mode ? 'Main Wallet BNB (Direct L1)' : 'Tradeable BNB'">{{ totalAvailableBnb.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 4 }) }} BNB</span>
-            <span v-else class="bal-val text-emerald-400" :title="isNativeL1Mode ? 'Main Wallet USDT (Direct L1)' : 'Tradeable USDT'">${{ totalAvailableUsdt.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 }) }} USDT</span>
+            <span v-if="isBnbPair || isTwoHopPair" class="bal-val text-emerald-400" title="Main Wallet BNB (Direct L1)">{{ totalAvailableBnb.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 4 }) }} BNB</span>
+            <span v-if="isTwoHopPair" class="bal-sep">•</span>
+            <span v-if="!isBnbPair" class="bal-val text-emerald-400" title="Main Wallet USDT (Direct L1)">${{ totalAvailableUsdt.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 }) }} USDT</span>
           </template>
-          <span v-else class="bal-val text-slate-400" title="Syncing trading account balance">Syncing balance...</span>
+          <span v-else class="bal-val text-slate-400" title="Syncing Main Wallet L1 balances">Syncing balance...</span>
           <span class="bal-sep">•</span>
           <button
-            v-if="isNativeL1Mode"
             type="button"
             class="header-action-pill pill-activated"
             disabled
-            title="100% Non-Custodial Native Sirius L1 Exchange (catapult.plugins.exchange) — Trades directly from your Main Wallet with zero validators and zero multisig."
+            title="100% Non-Custodial Sirius Native L1 DEX (catapult.plugins.exchange) — Trades execute directly from your Main Wallet with 2-of-3 BFT Fair-Price & Gasless Onboarding behind the scenes."
           >
             L1 Direct Wallet
           </button>
-          <template v-else>
-          <button
-            v-if="hasSmartTradingAccount"
-            type="button"
-            class="header-action-pill pill-activated"
-            disabled
-            :title="`Smart Trading Account Active: ${tradingAccountAddress}`"
-          >
-            Smart trading activated
-          </button>
-          <button
-            v-else-if="isTradingAccountPending"
-            type="button"
-            class="header-action-pill pill-pending"
-            disabled
-            title="Smart Trading Account activation confirming on Sirius L1 (~15–30s)"
-          >
-            Activating...
-          </button>
-          <button
-            v-else-if="!isTradingAccountStatusLoaded"
-            type="button"
-            class="header-action-pill pill-syncing"
-            disabled
-            title="Checking Smart Trading account status..."
-          >
-            Syncing...
-          </button>
-          <button
-            v-else
-            type="button"
-            class="header-action-pill pill-activate"
-            @click="openTradingSetupModal"
-            title="Activate Smart Trading Account (1-Click On-Chain Trading)"
-          >
-            Activate Smart Trading
-          </button>
-          <button
-            v-if="hasSmartTradingAccount"
-            type="button"
-            class="header-action-pill pill-topup"
-            @click="openTopUpModal"
-            title="Transfer coins from Personal Wallet to your Smart Trading Account"
-          >
-            + Top Up
-          </button>
-          <button
-            type="button"
-            class="header-action-pill pill-withdraw"
-            @click="openWithdrawModal"
-            :title="hasSmartTradingAccount ? 'Co-sign non-custodial withdrawal from Smart Trading Account to Personal Wallet' : 'Withdraw funds from CLOB Vault to L1 wallet'"
-          >
-            Withdraw
-          </button>
-          </template>
         </div>
 
         <!-- Direct Faucet Button (Testnet only) -->
@@ -629,8 +573,8 @@
           <div class="form-group">
             <div class="flex justify-between items-center mb-1 text-xs font-mono form-label-row">
               <label class="text-slate-300">Amount</label>
-              <span class="text-emerald-400 font-semibold" title="Available Tradeable Balance">
-                Available: {{ (!activeAccount || (isNativeL1Mode ? isOnChainFetched : (isClobBalanceLoaded || hasCachedClobBalance))) ? (orderSide === 'buy' ? (isBnbPair ? totalAvailableBnb.toFixed(4) + ' BNB' : '$' + totalAvailableUsdt.toFixed(2) + ' USDT') : (totalAvailableXpx.toLocaleString() + ' XPX')) : '...' }}
+              <span class="text-emerald-400 font-semibold" title="Available Main Wallet Balance">
+                Available: {{ (!activeAccount || isOnChainFetched) ? (orderSide === 'buy' ? (isBnbPair ? totalAvailableBnb.toFixed(4) + ' BNB' : '$' + totalAvailableUsdt.toFixed(2) + ' USDT') : (isTwoHopPair ? totalAvailableBnb.toFixed(4) + ' BNB' : totalAvailableXpx.toLocaleString() + ' XPX')) : '...' }}
               </span>
             </div>
             <div class="input-box">
@@ -638,11 +582,11 @@
                 type="number" 
                 v-model="orderAmount" 
                 step="any" 
-                min="1" 
+                :min="isTwoHopPair ? 0.0001 : 1" 
                 placeholder="0" 
                 class="form-input font-mono"
               />
-              <span class="unit">XPX</span>
+              <span class="unit">{{ baseSymbol }}</span>
             </div>
 
             <!-- Percentage Quick Selectors -->
@@ -653,7 +597,26 @@
             </div>
           </div>
 
-          <!-- Order Summary with USDT Fee -->
+          <!-- 2-Hop Atomic Route Banner -->
+          <div v-if="isTwoHopPair" class="mb-2 px-2.5 py-1.5 rounded bg-emerald-950/50 border border-emerald-500/30 text-[11px] text-emerald-300">
+            ⚡ <strong>2-Hop Atomic Route:</strong> {{ orderSide === 'buy' ? 'USDT → XPX → BNB' : 'BNB → XPX → USDT' }} in 1 signature &amp; 1 Sirius block.
+          </div>
+
+          <!-- Pillar 3: Gasless 0-XPX Onboarding Banner -->
+          <div v-if="isGaslessEligible" class="mb-2 px-2.5 py-1.5 rounded bg-cyan-950/50 border border-cyan-500/35 text-[11px] text-cyan-200">
+            ⚡ <strong>Gasless Onboarding Active:</strong> 0 XPX needed — 2-of-3 BFT Sponsor covers gas (0.25 XPX deducted from your trade).
+          </div>
+
+          <!-- Pillar 1: Inline Fat-Finger Protection Alert -->
+          <div
+            v-if="fatFingerCheck.isFatFinger"
+            class="mb-2 px-2.5 py-1.5 rounded text-[11px] font-medium"
+            :class="fatFingerCheck.severity === 'block' ? 'bg-rose-950/70 border border-rose-500/50 text-rose-200' : 'bg-amber-950/60 border border-amber-500/40 text-amber-200'"
+          >
+            ⚠️ <strong>Fat-Finger Guard:</strong> Price is <strong>{{ fatFingerCheck.worsePct }}%</strong> worse than 2-of-3 BFT Fair Price ({{ formatCleanPrice(fatFingerCheck.fairPrice) }}).
+          </div>
+
+          <!-- Order Summary -->
           <div class="summary-box mb-3">
             <div class="summary-row">
               <span class="text-slate-400">Order Value</span>
@@ -694,15 +657,15 @@
           >
             <span v-if="isSubmitting" class="flex items-center justify-center gap-2">
               <span class="inline-block w-3 h-3 border-2 border-white border-t-transparent rounded-full animate-spin"></span>
-              <span>Placing Order (Locking via SuperContract)...</span>
+              <span>{{ isGaslessEligible ? 'Signing Gasless L1 Trade...' : 'Broadcasting to Sirius L1...' }}</span>
             </span>
             <span v-else-if="!orderAmount || Number(orderAmount) <= 0">
               Enter Amount
             </span>
             <span v-else-if="isInsufficientTotalBalance">
-              {{ orderSide === 'buy' ? `Insufficient ${quoteSymbol} in Wallet` : 'Insufficient XPX in Wallet' }}
+              {{ orderSide === 'buy' ? `Insufficient ${quoteSymbol} in Wallet` : `Insufficient ${baseSymbol} in Wallet` }}
             </span>
-            <span v-else>{{ orderSide === 'buy' ? 'Buy XPX' : 'Sell XPX' }}</span>
+            <span v-else>{{ isGaslessEligible ? `Buy ${baseSymbol} (Gasless 0-XPX)` : (orderSide === 'buy' ? `Buy ${baseSymbol}` : `Sell ${baseSymbol}`) }}</span>
           </button>
         </div>
       </section>
@@ -796,21 +759,21 @@
 
       <!-- 3. TAB A: TRADE TICKET (Full-width, clean, spacious) -->
       <div v-show="mobileTradeTab === 'trade' && !isChartExpanded" class="mobile-trade-view">
-        <!-- Available Balances & Smart Trading Actions Card -->
+        <!-- Available Main Wallet L1 Balances Card -->
         <div class="mobile-bal-card">
           <div class="flex justify-between items-center gap-2 text-xs">
             <div v-if="activeAccount" class="flex items-center gap-1.5 min-w-0 truncate">
-              <span class="text-slate-400">Tradeable:</span>
-              <template v-if="isClobBalanceLoaded || hasCachedClobBalance">
+              <span class="text-slate-400">Wallet:</span>
+              <template v-if="isOnChainFetched">
                 <span class="text-emerald-400 font-mono font-bold">{{ totalAvailableXpx.toLocaleString(undefined, { maximumFractionDigits: 2 }) }} XPX</span>
                 <span class="text-slate-600">•</span>
-                <span v-if="isBnbPair" class="text-emerald-400 font-mono font-bold">{{ totalAvailableBnb.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 4 }) }} BNB</span>
-                <span v-else class="text-emerald-400 font-mono font-bold">${{ totalAvailableUsdt.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 }) }} USDT</span>
+                <span v-if="isBnbPair || isTwoHopPair" class="text-emerald-400 font-mono font-bold">{{ totalAvailableBnb.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 4 }) }} BNB</span>
+                <span v-if="!isBnbPair" class="text-emerald-400 font-mono font-bold">${{ totalAvailableUsdt.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 }) }} USDT</span>
               </template>
               <span v-else class="text-slate-400 font-mono">Syncing...</span>
             </div>
             <div v-else class="text-slate-400 text-[11px]">
-              Connect wallet to manage Smart Trading &amp; balances
+              Connect wallet to trade directly on Sirius Native L1 DEX
             </div>
             <button
               v-if="activeAccount && getActiveNetworkId() === 184 && sessionTradingPrivateKey"
@@ -825,7 +788,6 @@
 
           <div v-if="activeAccount" class="mobile-action-pills">
             <button
-              v-if="isNativeL1Mode"
               type="button"
               class="header-action-pill pill-activated"
               disabled
@@ -833,76 +795,9 @@
             >
               L1 Direct Wallet
             </button>
-            <template v-else>
-            <button
-              v-if="hasSmartTradingAccount"
-              type="button"
-              class="header-action-pill pill-activated"
-              disabled
-              :title="`Smart Trading Account Active: ${tradingAccountAddress}`"
-            >
-              Smart trading activated
-            </button>
-            <button
-              v-else-if="isTradingAccountPending"
-              type="button"
-              class="header-action-pill pill-pending"
-              disabled
-              title="Smart Trading Account activation confirming on Sirius L1 (~15–30s)"
-            >
-              Activating...
-            </button>
-            <button
-              v-else-if="!isTradingAccountStatusLoaded"
-              type="button"
-              class="header-action-pill pill-syncing"
-              disabled
-              title="Checking Smart Trading account status..."
-            >
-              Syncing...
-            </button>
-            <button
-              v-else
-              type="button"
-              class="header-action-pill pill-activate"
-              @click="openTradingSetupModal"
-              title="Activate Smart Trading Account (1-Click On-Chain Trading)"
-            >
-              Activate Smart Trading
-            </button>
-            <button
-              v-if="hasSmartTradingAccount"
-              type="button"
-              class="header-action-pill pill-topup"
-              @click="openTopUpModal"
-              title="Transfer coins from Personal Wallet to your Smart Trading Account"
-            >
-              + Top Up
-            </button>
-            <button
-              type="button"
-              class="header-action-pill pill-withdraw"
-              @click="openWithdrawModal"
-              :title="hasSmartTradingAccount ? 'Co-sign non-custodial withdrawal from Smart Trading Account to Personal Wallet' : 'Withdraw funds from CLOB Vault to L1 wallet'"
-            >
-              Withdraw
-            </button>
-            </template>
-          </div>
-
-          <div v-if="activeAccount && hasSmartTradingAccount && pendingSettlementNotice" class="pending-settle-banner mobile-pending-banner mt-2">
-            <div class="text-[11px] text-amber-300 leading-snug">
-              ⏳ <strong>{{ pendingSettlementNotice }}</strong>
-            </div>
-            <button
-              v-if="(tradingAccountInfo?.pendingSettlementsCount || 0) > 0"
-              type="button"
-              class="settle-now-btn"
-              :disabled="isSettlingPending"
-              @click="settlePendingTradesNow"
-            >
-              {{ isSettlingPending ? 'Settling...' : 'Co-Sign & Settle' }}
-            </button>
+            <span v-if="bftOracle && bftOracle.markPrice > 0" class="text-[11px] font-mono text-emerald-300 ml-auto">
+              BFT Fair: {{ formatCleanPrice(bftOracle.markPrice) }} ({{ bftOracle.quorumCount }}/{{ bftOracle.quorumTotal }} ✓)
+            </span>
           </div>
         </div>
 
@@ -1000,22 +895,22 @@
           <!-- Amount Input -->
           <div class="form-group mb-2">
             <div class="flex justify-between items-center mb-1 text-xs">
-              <label class="text-slate-300 font-medium">Amount (XPX)</label>
+              <label class="text-slate-300 font-medium">Amount ({{ baseSymbol }})</label>
               <span class="text-slate-400 font-mono text-[11px]">
                 Max: {{ maxOrderAmountDisplay }}
               </span>
             </div>
             <div class="mobile-input-stepper-box">
-              <button type="button" class="stepper-btn" @click="stepAmount(-100)">−</button>
+              <button type="button" class="stepper-btn" @click="stepAmount(isTwoHopPair ? -0.001 : -100)">−</button>
               <input 
                 type="number" 
                 v-model="orderAmount" 
                 step="any" 
-                min="1" 
+                :min="isTwoHopPair ? 0.0001 : 1" 
                 placeholder="0" 
                 class="mobile-clean-input font-mono"
               />
-              <button type="button" class="stepper-btn" @click="stepAmount(100)">+</button>
+              <button type="button" class="stepper-btn" @click="stepAmount(isTwoHopPair ? 0.001 : 100)">+</button>
             </div>
 
             <!-- 25 / 50 / 75 / 100% Buttons -->
@@ -1024,6 +919,20 @@
                 {{ pct }}%
               </button>
             </div>
+          </div>
+
+          <div v-if="isTwoHopPair" class="mb-2 px-2.5 py-1.5 rounded bg-emerald-950/50 border border-emerald-500/30 text-[11px] text-emerald-300">
+            ⚡ <strong>2-Hop Atomic:</strong> {{ orderSide === 'buy' ? 'USDT → XPX → BNB' : 'BNB → XPX → USDT' }} (1 Sig, 1 Block)
+          </div>
+          <div v-if="isGaslessEligible" class="mb-2 px-2.5 py-1.5 rounded bg-cyan-950/50 border border-cyan-500/35 text-[11px] text-cyan-200">
+            ⚡ <strong>Gasless First-Trade:</strong> 0 XPX needed (0.25 XPX fee from trade).
+          </div>
+          <div
+            v-if="fatFingerCheck.isFatFinger"
+            class="mb-2 px-2.5 py-1.5 rounded text-[11px] font-medium"
+            :class="fatFingerCheck.severity === 'block' ? 'bg-rose-950/70 border border-rose-500/50 text-rose-200' : 'bg-amber-950/60 border border-amber-500/40 text-amber-200'"
+          >
+            ⚠️ <strong>Fat-Finger Guard:</strong> {{ fatFingerCheck.worsePct }}% worse than BFT Fair Price ({{ formatCleanPrice(fatFingerCheck.fairPrice) }}).
           </div>
 
           <!-- Order Total / Fee Details -->
@@ -1068,11 +977,11 @@
           >
             <span v-if="isSubmitting" class="flex items-center justify-center gap-1.5">
               <span class="inline-block w-3.5 h-3.5 border-2 border-white border-t-transparent rounded-full animate-spin"></span>
-              <span>Placing Order...</span>
+              <span>{{ isGaslessEligible ? 'Gasless Signing...' : 'Broadcasting...' }}</span>
             </span>
             <span v-else-if="!orderAmount || Number(orderAmount) <= 0">Enter Amount</span>
-            <span v-else-if="isInsufficientTotalBalance">Insufficient {{ orderSide === 'buy' ? quoteSymbol : 'XPX' }}</span>
-            <span v-else>{{ orderSide === 'buy' ? 'Buy XPX' : 'Sell XPX' }}</span>
+            <span v-else-if="isInsufficientTotalBalance">Insufficient {{ orderSide === 'buy' ? quoteSymbol : baseSymbol }}</span>
+            <span v-else>{{ isGaslessEligible ? `Buy ${baseSymbol} (Gasless)` : (orderSide === 'buy' ? `Buy ${baseSymbol}` : `Sell ${baseSymbol}`) }}</span>
           </button>
         </div>
 
@@ -1434,6 +1343,50 @@
       </div>
     </div>
 
+    <!-- Pillar 1: 2-of-3 BFT Fair-Price Fat-Finger Protection Confirmation Modal -->
+    <div v-if="showFatFingerModal" class="modal-overlay" @click.self="showFatFingerModal = false">
+      <div class="modal-card">
+        <div class="modal-header">
+          <div class="modal-title">
+            <span class="modal-icon">⚠️</span>
+            <span>BFT Fat-Finger Protection</span>
+          </div>
+          <button class="modal-close" @click="showFatFingerModal = false">✕</button>
+        </div>
+        <div class="modal-body">
+          <p class="text-sm text-slate-200 mb-3">
+            Your <strong>{{ orderSide.toUpperCase() }} {{ selectedPair }}</strong> limit price of
+            <strong class="font-mono text-amber-300">{{ formatCleanPrice(orderPrice) }} {{ quoteSymbol }}</strong>
+            is <strong class="text-rose-400">{{ fatFingerCheck.worsePct }}% worse</strong> than the
+            2-of-3 BFT Cryptographically Verified Fair Price:
+          </p>
+          <div class="summary-box mb-3 text-xs">
+            <div class="summary-row flex justify-between">
+              <span class="text-slate-400">2-of-3 BFT Fair Price</span>
+              <span class="font-mono text-emerald-300 font-bold">{{ formatCleanPrice(fatFingerCheck.fairPrice) }} {{ quoteSymbol }}</span>
+            </div>
+            <div class="summary-row flex justify-between">
+              <span class="text-slate-400">Your Limit Price</span>
+              <span class="font-mono text-amber-300 font-bold">{{ formatCleanPrice(orderPrice) }} {{ quoteSymbol }}</span>
+            </div>
+            <div class="summary-row flex justify-between">
+              <span class="text-slate-400">Deviation</span>
+              <span class="font-mono text-rose-400 font-bold">{{ fatFingerCheck.worsePct }}% worse</span>
+            </div>
+          </div>
+          <p class="text-xs text-slate-400">
+            Double-check your decimals before signing. Proceeding will broadcast this limit order directly to Sirius L1.
+          </p>
+        </div>
+        <div class="modal-footer">
+          <button class="btn-cancel" @click="showFatFingerModal = false">Cancel &amp; Edit Price</button>
+          <button class="btn-confirm-deposit" style="background: #d97706;" @click="confirmFatFingerAndSubmit">
+            Proceed Anyway
+          </button>
+        </div>
+      </div>
+    </div>
+
     <!-- Native Co-Signed Smart Trading Account Setup Modal (Solution 2 Model A) -->
     <TradingAccountSetupModal
       :visible="showTradingSetupModal"
@@ -1668,6 +1621,8 @@ import {
 import {
   buildAndSignL1TxPlan,
   announceSignedL1Tx,
+  cosignGaslessL1Aggregate,
+  submitGaslessL1Trade,
 } from '../nativeL1Exchange';
 import {
   createChart,
@@ -1803,19 +1758,50 @@ function snapToTick(val: number, tick: number): number {
   return parseFloat((roundedInt / factor).toFixed(decimals));
 }
 
-// Active Market Pair Selection
-const selectedPair = ref<'XPX/USDT' | 'XPX/BNB'>('XPX/USDT');
+// Active Market Pair Selection (XPX/USDT, XPX/BNB, and 2-Hop Atomic BNB/USDT)
+const selectedPair = ref<'XPX/USDT' | 'XPX/BNB' | 'BNB/USDT'>('XPX/USDT');
 const isBnbPair = computed(() => selectedPair.value === 'XPX/BNB');
+const isTwoHopPair = computed(() => selectedPair.value === 'BNB/USDT');
 const quoteSymbol = computed(() => isBnbPair.value ? 'BNB' : 'USDT');
-const baseSymbol = computed(() => 'XPX');
-const priceDecimals = computed(() => isBnbPair.value ? 8 : 6);
-const priceStep = computed(() => isBnbPair.value ? '0.00000010' : '0.00005');
-const priceMin = computed(() => isBnbPair.value ? '0.00000001' : '0.000001');
+const baseSymbol = computed(() => isTwoHopPair.value ? 'BNB' : 'XPX');
+const priceDecimals = computed(() => isTwoHopPair.value ? 2 : (isBnbPair.value ? 8 : 6));
+const priceStep = computed(() => isTwoHopPair.value ? '0.50' : (isBnbPair.value ? '0.00000010' : '0.00005'));
+const priceMin = computed(() => isTwoHopPair.value ? '0.01' : (isBnbPair.value ? '0.00000001' : '0.000001'));
+
+// Pillar 1: 2-of-3 BFT Cryptographically Signed Fair-Price Oracle & Fat-Finger Protection
+const bftOracle = ref<{
+  markPrice: number;
+  indexPrice: number;
+  quorumCount: number;
+  quorumTotal: number;
+  source: string;
+  prices?: { xpx_usdt?: number; xpx_bnb?: number; bnb_usdt?: number };
+} | null>(null);
+const showFatFingerModal = ref<boolean>(false);
+
+const fatFingerCheck = computed(() => {
+  const fair = Number(bftOracle.value?.markPrice || 0);
+  const lp = Number(orderPrice.value || 0);
+  if (orderType.value !== 'Limit' || !(fair > 0) || !(lp > 0)) {
+    return { isFatFinger: false, severity: 'none' as 'none' | 'warn' | 'block', worsePct: 0, fairPrice: fair };
+  }
+  const rawDiffPct = ((lp - fair) / fair) * 100;
+  const worsePct = orderSide.value === 'buy' ? rawDiffPct : -rawDiffPct;
+  const rounded = Number(worsePct.toFixed(2));
+  if (worsePct >= 15) {
+    return { isFatFinger: true, severity: 'block' as const, worsePct: rounded, fairPrice: fair };
+  }
+  if (worsePct >= 5) {
+    return { isFatFinger: true, severity: 'warn' as const, worsePct: rounded, fairPrice: fair };
+  }
+  return { isFatFinger: false, severity: 'none' as const, worsePct: rounded, fairPrice: fair };
+});
 
 function formatPrice(p: number | string | any): string {
   if (p === undefined || p === null) return '0.00';
   const num = typeof p === 'number' ? p : parseFloat(String(p));
   if (!Number.isFinite(num)) return '0.00';
+  if (isTwoHopPair.value) return num.toFixed(2);
   return isBnbPair.value ? num.toFixed(8) : num.toFixed(6);
 }
 
@@ -1823,6 +1809,7 @@ function formatCleanPrice(p: number | string | any): string {
   if (p === undefined || p === null) return '0.00';
   const num = typeof p === 'number' ? p : parseFloat(String(p));
   if (!Number.isFinite(num)) return '0.00';
+  if (isTwoHopPair.value) return num.toFixed(2);
   return isBnbPair.value ? num.toFixed(8) : num.toFixed(6);
 }
 
@@ -2018,6 +2005,17 @@ const totalAvailableBnb = computed(() => {
   return parseFloat(base.toFixed(6));
 });
 
+// Pillar 3: Gasless "0-XPX" First-Trade Eligibility (User holds < 0.25 XPX and is Buying XPX with USDT/BNB)
+const isGaslessEligible = computed(() => {
+  return Boolean(
+    activeAccount.value &&
+    isOnChainFetched.value &&
+    !isTwoHopPair.value &&
+    orderSide.value === 'buy' &&
+    onChainXpx.value < 0.25
+  );
+});
+
 // Total tradeable spending check across entire unified balance
 const isInsufficientTotalBalance = computed(() => {
   if (!activeAccount.value) return false;
@@ -2028,7 +2026,8 @@ const isInsufficientTotalBalance = computed(() => {
     const availTotalQuote = isBnbPair.value ? totalAvailableBnb.value : totalAvailableUsdt.value;
     return requiredQuote > availTotalQuote;
   } else {
-    return amt > totalAvailableXpx.value;
+    const availBase = isTwoHopPair.value ? totalAvailableBnb.value : totalAvailableXpx.value;
+    return amt > availBase;
   }
 });
 
@@ -2179,13 +2178,28 @@ function saveBalances() {
   localStorage.setItem(getAccountStorageKey('locked_bnb'), lockedBnbEscrow.value.toFixed(6));
 }
 
-function switchPair(pair: 'XPX/USDT' | 'XPX/BNB') {
+function switchPair(pair: 'XPX/USDT' | 'XPX/BNB' | 'BNB/USDT') {
   if (selectedPair.value === pair) return;
   selectedPair.value = pair;
   bids.value = [];
   asks.value = [];
   trades.value = [];
-  if (pair === 'XPX/BNB') {
+  if (pair === 'BNB/USDT') {
+    const bnbUsdtSpot =
+      bftOracle.value?.prices?.bnb_usdt ||
+      ((pancakeOracle.value?.priceUsdt && pancakeOracle.value?.priceBnb)
+        ? pancakeOracle.value.priceUsdt / pancakeOracle.value.priceBnb
+        : 575.0);
+    currentPrice.value = bnbUsdtSpot;
+    orderPrice.value = parseFloat(bnbUsdtSpot.toFixed(2));
+    high24h.value = bnbUsdtSpot * 1.03;
+    low24h.value = bnbUsdtSpot * 0.97;
+    orderType.value = 'Market';
+    candleData['1m'] = createSeedCandles(120, 1, bnbUsdtSpot);
+    candleData['5m'] = createSeedCandles(100, 5, bnbUsdtSpot);
+    candleData['15m'] = createSeedCandles(96, 15, bnbUsdtSpot);
+    candleData['1h'] = createSeedCandles(72, 60, bnbUsdtSpot);
+  } else if (pair === 'XPX/BNB') {
     const bnbSpot = pancakeOracle.value?.priceBnb || 0.00000014;
     currentPrice.value = bnbSpot;
     orderPrice.value = bnbSpot;
@@ -2484,29 +2498,27 @@ const maxOrderAmountDisplay = computed(() => {
     const effPrice = effectiveOrderPrice.value;
     if (!effPrice || effPrice <= 0) return '0';
     const availQuote = isBnbPair.value ? totalAvailableBnb.value : totalAvailableUsdt.value;
+    if (isTwoHopPair.value) {
+      return (availQuote / effPrice).toFixed(4);
+    }
     return Math.floor(availQuote / effPrice).toLocaleString();
   } else {
+    if (isTwoHopPair.value) {
+      return totalAvailableBnb.value.toFixed(4);
+    }
     return totalAvailableXpx.value.toLocaleString();
   }
 });
 
-// Estimated Fee Display (XPX for Buy, Quote asset for Sell)
+// Estimated Fee Display (Native L1 Network Gas / Gasless Sponsor Fee)
 const estimatedFeeDisplay = computed(() => {
-  const amt = Number(orderAmount.value) || 0;
-  const isBuy = orderSide.value === 'buy';
-  const feeAsset = isBuy ? baseSymbol.value : quoteSymbol.value;
-  if (amt <= 0) return `0.0000 ${feeAsset}`;
-  if (orderType.value === 'Limit') {
-    return `0.0000 ${feeAsset} (Maker)`;
+  if (isGaslessEligible.value) {
+    return '0.25 XPX (Gasless Sponsor from trade)';
   }
-  if (isBuy) {
-    // 0.10% taker fee charged in received base asset (XPX)
-    return (amt * 0.001).toFixed(4) + ` ${baseSymbol.value} (0.10%)`;
-  } else {
-    // 0.10% taker fee charged in received quote asset (USDT or BNB)
-    const quoteVal = amt * effectiveOrderPrice.value;
-    return (quoteVal * 0.001).toFixed(4) + ` ${quoteSymbol.value} (0.10%)`;
+  if (isTwoHopPair.value) {
+    return '~0.23 XPX (1-Block 2-Hop L1 Gas)';
   }
+  return '~0.15 XPX (0% DEX Protocol Fee)';
 });
 
 // User's own executed fills from trade stream
@@ -2549,7 +2561,9 @@ function setOrderPrice(p: number | string | any) {
 }
 
 function useMidPrice() {
-  const spot = isBnbPair.value ? (pancakeOracle.value?.priceBnb || 0.00000014) : (pancakeOracle.value?.priceUsdt || 0.000076);
+  const spot = isTwoHopPair.value
+    ? (bftOracle.value?.markPrice || 575.0)
+    : (isBnbPair.value ? (pancakeOracle.value?.priceBnb || 0.00000014) : (pancakeOracle.value?.priceUsdt || 0.000076));
   const bestBid = bids.value.length ? Number(bids.value[0].price || 0) : spot * 0.99;
   const bestAsk = asks.value.length ? Number(asks.value[0].price || 0) : spot * 1.01;
   const mid = (bestBid + bestAsk) / 2;
@@ -2557,12 +2571,20 @@ function useMidPrice() {
 }
 
 function setAmountPct(pct: number) {
-  const effectivePrice = effectiveOrderPrice.value || (isBnbPair.value ? (pancakeOracle.value?.priceBnb || 0.00000014) : (pancakeOracle.value?.priceUsdt || 0.000076));
+  const effectivePrice = effectiveOrderPrice.value || (isTwoHopPair.value ? (bftOracle.value?.markPrice || 575.0) : (isBnbPair.value ? (pancakeOracle.value?.priceBnb || 0.00000014) : (pancakeOracle.value?.priceUsdt || 0.000076)));
   if (orderSide.value === 'buy') {
     const totalQuote = (isBnbPair.value ? totalAvailableBnb.value : totalAvailableUsdt.value) * (pct / 100);
-    orderAmount.value = Math.max(1, Math.floor(totalQuote / effectivePrice));
+    if (isTwoHopPair.value) {
+      orderAmount.value = parseFloat(Math.max(0.0001, totalQuote / effectivePrice).toFixed(6));
+    } else {
+      orderAmount.value = Math.max(1, Math.floor(totalQuote / effectivePrice));
+    }
   } else {
-    orderAmount.value = Math.max(1, Math.floor(totalAvailableXpx.value * (pct / 100)));
+    if (isTwoHopPair.value) {
+      orderAmount.value = parseFloat((totalAvailableBnb.value * (pct / 100)).toFixed(6));
+    } else {
+      orderAmount.value = Math.max(1, Math.floor(totalAvailableXpx.value * (pct / 100)));
+    }
   }
 }
 
@@ -3966,7 +3988,7 @@ async function handleTradeButtonClick() {
 
   // Check Wallet Balance
   if (isInsufficientTotalBalance.value) {
-    const asset = orderSide.value === "buy" ? quoteSymbol.value : "XPX";
+    const asset = orderSide.value === "buy" ? quoteSymbol.value : baseSymbol.value;
     showToast(
       "Insufficient Balance",
       `You do not have enough ${asset} in your wallet to place this order.`,
@@ -3976,15 +3998,25 @@ async function handleTradeButtonClick() {
     return;
   }
 
-  // Directly place order: coins are locked by SuperContract!
+  // Pillar 1: 2-of-3 BFT Fair-Price Fat-Finger Guard Confirmation Modal (>5% worse than BFT Fair Price)
+  if (fatFingerCheck.value.isFatFinger) {
+    showFatFingerModal.value = true;
+    return;
+  }
+
   await submitOrder();
 }
 
-// Live Order Submission to 3-Node SuperContract Cluster
+async function confirmFatFingerAndSubmit() {
+  showFatFingerModal.value = false;
+  await submitOrder();
+}
+
+// Live Order Submission to Sirius Native L1 Exchange (with 2-Hop Atomic & Pillar 3 Gasless 0-XPX Auto-Routing)
 async function submitOrder() {
   if (isSubmitting.value) return;
-  const tick = isBnbPair.value ? 0.00000001 : 0.000001;
-  const fallbackMid = currentPrice.value || (isBnbPair.value ? (pancakeOracle.value?.priceBnb || 0.00000014) : (pancakeOracle.value?.priceUsdt || 0.000076));
+  const tick = isTwoHopPair.value ? 0.01 : (isBnbPair.value ? 0.00000001 : 0.000001);
+  const fallbackMid = currentPrice.value || (isTwoHopPair.value ? (bftOracle.value?.markPrice || 575.0) : (isBnbPair.value ? (pancakeOracle.value?.priceBnb || 0.00000014) : (pancakeOracle.value?.priceUsdt || 0.000076)));
   const marketBuySweep = snapToTick((bestAskPrice.value || fallbackMid) * 1.05, tick);
   const marketSellSweep = snapToTick(Math.max(tick, (bestBidPrice.value || fallbackMid) * 0.95), tick);
   const currentExecPrice = orderType.value === 'Market'
@@ -4000,7 +4032,9 @@ async function submitOrder() {
   if (orderType.value === 'Market' && orderSide.value === 'buy') {
     const availQuote = isBnbPair.value ? totalAvailableBnb.value : totalAvailableUsdt.value;
     if (currentExecPrice * currentExecAmount > availQuote && availQuote > 0) {
-      currentExecAmount = Math.max(1, Math.floor(availQuote / currentExecPrice));
+      currentExecAmount = isTwoHopPair.value
+        ? parseFloat(Math.max(0.0001, availQuote / currentExecPrice).toFixed(6))
+        : Math.max(1, Math.floor(availQuote / currentExecPrice));
       orderAmount.value = currentExecAmount;
     }
   }
@@ -4034,12 +4068,56 @@ async function submitOrder() {
     return;
   }
 
-  // Native Sirius L1 Exchange Mode (catapult.plugins.exchange — Direct Main Wallet, Zero Validators)
+  // Unified Sirius Native L1 Exchange Execution (Direct Main Wallet + Pillar 3 Gasless 0-XPX + 2-Hop Atomic)
   if (isNativeL1Mode.value) {
     try {
       const pairParam = (selectedPair.value || 'XPX/USDT').toLowerCase().replace('/', '_');
       const l1Side = orderSide.value === 'sell' ? 'SELL' : 'BUY';
       const l1OrderType = orderType.value === 'Market' ? 'MARKET' : 'LIMIT';
+
+      // Pillar 3: Automatic Gasless "0-XPX" First-Trade Sponsor path when user holds < 0.25 XPX and BUYS XPX!
+      if (isGaslessEligible.value && l1Side === 'BUY') {
+        const gRes = await fetch(`${clobApiBase.value}/api/l1-exchange/gasless/quote`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            pair: pairParam,
+            side: 'BUY',
+            orderType: l1OrderType,
+            baseAmount: currentExecAmount,
+            limitPrice: l1OrderType === 'MARKET' ? null : currentExecPrice,
+            takerPublicKey: signer.publicKey,
+          }),
+        });
+        const gQuote = await gRes.json();
+        if (!gQuote.ok || !gQuote.aggregatePayloadToCosign) {
+          showToast('Gasless First-Trade Unavailable', gQuote.error || 'Unable to sponsor gasless trade.', 'warning', 7000);
+          return;
+        }
+        const userCosig = cosignGaslessL1Aggregate(signer, gQuote.aggregatePayloadToCosign, gQuote.generationHash);
+        const subRes = await submitGaslessL1Trade(
+          clobApiBase.value,
+          gQuote.aggregateHash,
+          gQuote.aggregatePayloadToCosign,
+          userCosig
+        );
+        if (subRes.ok) {
+          const latTag = subRes.broadcastLatencyMs ? ` [${subRes.broadcastLatencyMs}ms]` : '';
+          showToast(
+            '⚡ Gasless 0-XPX Trade Confirmed!',
+            `Bought ~${Number(gQuote.netReceivedXpxFloat || 0).toFixed(2)} net XPX with 0 XPX in wallet (0.25 XPX gas sponsored by 2-of-3 BFT)${latTag}.`,
+            'success',
+            8000,
+            subRes.hash
+          );
+          orderAmount.value = 0;
+          syncFromNode().catch(() => {});
+        } else {
+          showToast('Gasless Trade Failed', subRes.error || 'Gasless submit failed', 'error', 7000);
+        }
+        return;
+      }
+
       const quoteRes = await fetch(`${clobApiBase.value}/api/l1-exchange/quote`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -4067,14 +4145,16 @@ async function submitOrder() {
         const willPost = Boolean(quote.summary?.willPostRemainder);
         const willReplace = Boolean(quote.summary?.willReplaceExisting);
         const latTag = annRes.broadcastLatencyMs ? ` [${annRes.broadcastLatencyMs}ms]` : '';
-        const desc = willReplace
-          ? `Atomically replaced your active L1 ${l1Side} order in 1 single block${latTag}.`
-          : legsCount > 0 && willPost
-            ? `Swept ${legsCount} L1 maker(s) + posted remaining limit order in 1 block${latTag}.`
-            : legsCount > 0
-              ? `Matched ${legsCount} L1 maker(s) atomically on Sirius L1${latTag}.`
-              : `Resting ${l1Side} limit order broadcast to Sirius L1 (visible live via mempool${latTag}).`;
-        showToast(willReplace ? 'Atomic L1 Order Replaced' : 'Native L1 Order Broadcast', desc, 'success', 7000, signedTx.hash);
+        const desc = quote.is2Hop
+          ? `2-Hop Atomic Swap (${quote.route}) matched ${legsCount} maker(s) in 1 signature & 1 block${latTag}.`
+          : willReplace
+            ? `Atomically replaced your active L1 ${l1Side} order in 1 single block${latTag}.`
+            : legsCount > 0 && willPost
+              ? `Swept ${legsCount} L1 maker(s) + posted remaining limit order in 1 block${latTag}.`
+              : legsCount > 0
+                ? `Matched ${legsCount} L1 maker(s) atomically on Sirius L1${latTag}.`
+                : `Resting ${l1Side} limit order broadcast to Sirius L1 (visible live via mempool${latTag}).`;
+        showToast(quote.is2Hop ? '⚡ 2-Hop Atomic Swap Broadcast' : (willReplace ? 'Atomic L1 Order Replaced' : 'Native L1 Order Broadcast'), desc, 'success', 7000, signedTx.hash);
         orderAmount.value = 0;
         syncFromNode().catch(() => {});
       } else {
@@ -4977,7 +5057,7 @@ async function syncFromNode() {
   };
 
   try {
-    // Native Sirius L1 Exchange Mode sync path
+    // Unified Sirius Native L1 Exchange Mode sync path (+ Pillar 1 BFT Fair-Price Oracle)
     if (isNativeL1Mode.value) {
       const [
         ,
@@ -4986,6 +5066,7 @@ async function syncFromNode() {
         ,
         l1TickerRes,
         l1OffersRes,
+        l1OracleRes,
       ] = await Promise.allSettled([
         fetchOnChainBalances(),
         fetchJsonSafe(`${clobApiBase.value}/api/l1-exchange/depth?pair=${pairParam}`),
@@ -4993,10 +5074,23 @@ async function syncFromNode() {
         fetchRealCandles(activeInterval.value),
         fetchJsonSafe(`${clobApiBase.value}/api/l1-exchange/ticker?pair=${pairParam}`),
         pubKey ? fetchJsonSafe(`${clobApiBase.value}/api/l1-exchange/offers?account=${pubKey}&pair=${pairParam}`) : Promise.resolve({ ok: true, status: 200, data: { offers: [] } }),
+        fetchJsonSafe(`${clobApiBase.value}/api/l1-exchange/oracle/verified?pair=${pairParam}`),
       ]);
 
       if (selectedPair.value !== pairAtStart || myGen !== syncGeneration || !isNativeL1Mode.value) {
         return;
+      }
+
+      if (l1OracleRes.status === 'fulfilled' && l1OracleRes.value.ok && l1OracleRes.value.data?.ok) {
+        const o = l1OracleRes.value.data;
+        bftOracle.value = {
+          markPrice: Number(o.markPrice || 0),
+          indexPrice: Number(o.indexPrice || 0),
+          quorumCount: Number(o.quorumCount || 0),
+          quorumTotal: Number(o.quorumTotal || 3),
+          source: String(o.source || '2-of-3 BFT Oracle'),
+          prices: o.prices || undefined,
+        };
       }
 
       if (l1DepthRes.status === 'fulfilled' && l1DepthRes.value.ok && l1DepthRes.value.data) {

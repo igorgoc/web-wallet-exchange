@@ -15,6 +15,7 @@ import {
   AddExchangeOfferTransaction,
   Address,
   AggregateTransaction,
+  CosignatureTransaction,
   Deadline,
   ExchangeOffer,
   ExchangeOfferTransaction,
@@ -175,6 +176,57 @@ export async function announceSignedL1Tx(
       payload: signedTx.payload,
       hash: signedTx.hash,
       pair,
+    }),
+  });
+  return await res.json();
+}
+
+/**
+ * Pillar 3: Cosign a Gasless "0-XPX" First-Trade AggregateCompleteTransaction locally in-browser.
+ * The FeeSponsorAccount signed the outer envelope & pays the Sirius L1 gas fee;
+ * the user's Main Wallet cosigns to authorize the atomic [USDT/BNB -> XPX swap + 0.25 XPX payback].
+ */
+export function cosignGaslessL1Aggregate(
+  signer: Account,
+  aggregatePayloadHex: string,
+  generationHash: string
+): { parentHash: string; signer: string; signature: string } {
+  const cosig = CosignatureTransaction.signTransactionPayload(
+    signer,
+    String(aggregatePayloadHex || '').trim().toUpperCase(),
+    String(generationHash || '').trim().toUpperCase()
+  );
+  return {
+    parentHash: String(cosig.parentHash || '').toUpperCase(),
+    signer: String(cosig.signer || signer.publicKey || '').toUpperCase(),
+    signature: String(cosig.signature || '').toUpperCase(),
+  };
+}
+
+/**
+ * Submit a user-cosigned Gasless "0-XPX" trade to the 2-of-3 BFT guarded Fee Sponsor endpoint.
+ */
+export async function submitGaslessL1Trade(
+  apiBase: string,
+  aggregateHash: string,
+  aggregatePayload: string,
+  userCosignature: { parentHash: string; signer: string; signature: string }
+): Promise<{
+  ok: boolean;
+  hash?: string;
+  sponsorFeeXpx?: number;
+  netSponsorProfitXpx?: number;
+  bftQuorumCount?: number;
+  broadcastLatencyMs?: number;
+  error?: string;
+}> {
+  const res = await fetch(`${apiBase}/api/l1-exchange/gasless/submit`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      aggregateHash,
+      aggregatePayload,
+      userCosignature,
     }),
   });
   return await res.json();
