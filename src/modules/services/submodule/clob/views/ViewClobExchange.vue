@@ -4722,20 +4722,30 @@ function switchTradingMode(mode: 'clob' | 'l1') {
 
 function applyDepthPayload(data: any, pairParam: string) {
   isConnected.value = true;
-  const parsedBids = (data?.bids || []).map((b: any, idx: number) => ({
-    price: b.price / 100_000_000,
-    amount: b.total_depth / 1_000_000,
-    total: (b.price / 100_000_000) * (b.total_depth / 1_000_000),
-    orderId: 100 + idx,
-    owner: 'On-Chain'
-  }));
-  const parsedAsks = (data?.asks || []).map((a: any, idx: number) => ({
-    price: a.price / 100_000_000,
-    amount: a.total_depth / 1_000_000,
-    total: (a.price / 100_000_000) * (a.total_depth / 1_000_000),
-    orderId: 200 + idx,
-    owner: 'On-Chain'
-  }));
+  const parsedBids = (data?.bids || []).map((b: any, idx: number) => {
+    const rawDepth = Number(b.total_depth ?? b.total_amount ?? 0);
+    const price = b.price_float !== undefined ? Number(b.price_float) : (Number(b.price) / 100_000_000);
+    const amount = rawDepth / 1_000_000;
+    return {
+      price,
+      amount,
+      total: price * amount,
+      orderId: 100 + idx,
+      owner: 'On-Chain'
+    };
+  });
+  const parsedAsks = (data?.asks || []).map((a: any, idx: number) => {
+    const rawDepth = Number(a.total_depth ?? a.total_amount ?? 0);
+    const price = a.price_float !== undefined ? Number(a.price_float) : (Number(a.price) / 100_000_000);
+    const amount = rawDepth / 1_000_000;
+    return {
+      price,
+      amount,
+      total: price * amount,
+      orderId: 200 + idx,
+      owner: 'On-Chain'
+    };
+  });
   const depthSig = `${pairParam}:${parsedBids.length}:${parsedAsks.length}:${parsedBids[0]?.price || 0}:${parsedBids[0]?.amount || 0}:${parsedAsks[0]?.price || 0}:${parsedAsks[0]?.amount || 0}`;
   if (depthSig !== lastDepthSig) {
     lastDepthSig = depthSig;
@@ -4759,10 +4769,13 @@ function applyTradesPayload(tradeData: any[], pairParam: string) {
   lastTradesSig = tradesSig;
   const activeKeys = new Set<string>();
   trades.value = orderedNewestFirst.map(({ t, idx }) => {
-    const price = t.price / 100_000_000;
-    const amount = t.base_amount / 1_000_000;
-    const side = (t.taker_side === 'Buy' || t.taker_side === 0) ? 'buy' : 'sell';
-    const tradeKey = `${t.maker_order_id}_${t.price}_${t.base_amount}_${t.quote_amount}_${idx}`;
+    const isL1Trade = t.source === 'native_l1_exchange';
+    const price = isL1Trade ? Number(t.price) : (Number(t.price) / 100_000_000);
+    const amount = isL1Trade
+      ? Number(t.baseAmount ?? (Number(t.base_amount || 0) / 1_000_000))
+      : (Number(t.base_amount || 0) / 1_000_000);
+    const side = (t.taker_side === 'Buy' || t.taker_side === 0 || String(t.side || '').toUpperCase() === 'BUY') ? 'buy' : 'sell';
+    const tradeKey = `${t.maker_order_id || t.id || ''}_${t.price}_${t.base_amount || t.baseAmountAtomic || ''}_${t.quote_amount || t.quoteAmountAtomic || ''}_${idx}`;
     activeKeys.add(tradeKey);
     const rawTs = Number(t.timestamp);
     const hasValidTs = Number.isFinite(rawTs) && rawTs > 0;
