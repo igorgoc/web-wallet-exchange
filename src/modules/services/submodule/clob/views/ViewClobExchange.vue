@@ -358,6 +358,16 @@
                     <td class="font-mono">{{ order.amount.toLocaleString() }}</td>
                     <td class="font-mono">{{ order.filled || '0%' }}</td>
                     <td class="text-right">
+                      <button
+                        v-if="isNativeL1Mode"
+                        type="button"
+                        class="cancel-btn mr-1.5"
+                        style="border-color: rgba(56, 189, 248, 0.45); color: #38bdf8;"
+                        @click="prefillEditL1Order(order)"
+                        title="Modify price or size atomically in 1 single block (Remove + Add)"
+                      >
+                        Edit
+                      </button>
                       <button class="cancel-btn" @click="cancelOrder(order.id)">Cancel</button>
                     </td>
                   </tr>
@@ -4040,6 +4050,7 @@ async function submitOrder() {
           baseAmount: currentExecAmount,
           limitPrice: l1OrderType === 'MARKET' ? null : currentExecPrice,
           takerPublicKey: signer.publicKey,
+          replaceExisting: true,
         }),
       });
       const quote = await quoteRes.json();
@@ -4054,15 +4065,18 @@ async function submitOrder() {
       if (annRes.ok) {
         const legsCount = quote.summary?.makerCount || 0;
         const willPost = Boolean(quote.summary?.willPostRemainder);
-        const desc =
-          legsCount > 0 && willPost
-            ? `Swept ${legsCount} L1 maker(s) + posted remaining limit order directly on Sirius L1 (~15s confirmation).`
+        const willReplace = Boolean(quote.summary?.willReplaceExisting);
+        const latTag = annRes.broadcastLatencyMs ? ` [${annRes.broadcastLatencyMs}ms]` : '';
+        const desc = willReplace
+          ? `Atomically replaced your active L1 ${l1Side} order in 1 single block${latTag}.`
+          : legsCount > 0 && willPost
+            ? `Swept ${legsCount} L1 maker(s) + posted remaining limit order in 1 block${latTag}.`
             : legsCount > 0
-              ? `Matched ${legsCount} L1 maker(s) atomically on Sirius L1 (~15s confirmation).`
-              : `Resting ${l1Side} limit order broadcast directly to Sirius L1 (~15s confirmation).`;
-        showToast('Native L1 Order Broadcast', desc, 'success', 7000, signedTx.hash);
+              ? `Matched ${legsCount} L1 maker(s) atomically on Sirius L1${latTag}.`
+              : `Resting ${l1Side} limit order broadcast to Sirius L1 (visible live via mempool${latTag}).`;
+        showToast(willReplace ? 'Atomic L1 Order Replaced' : 'Native L1 Order Broadcast', desc, 'success', 7000, signedTx.hash);
         orderAmount.value = 0;
-        setTimeout(() => { syncFromNode().catch(() => {}); }, 2500);
+        syncFromNode().catch(() => {});
       } else {
         showToast('Native L1 Broadcast Failed', annRes.error || 'L1 announce failed', 'error', 7000);
       }
@@ -4197,6 +4211,20 @@ async function submitOrder() {
   } finally {
     isSubmitting.value = false;
   }
+}
+
+function prefillEditL1Order(order: any) {
+  if (!order) return;
+  orderSide.value = String(order.side || '').toLowerCase() === 'sell' ? 'sell' : 'buy';
+  orderType.value = 'Limit';
+  orderPrice.value = Number(order.price) || orderPrice.value;
+  orderAmount.value = Number(order.amount) || orderAmount.value;
+  showToast(
+    'Edit L1 Order (1-Block Atomic Replace)',
+    `Adjust price or size and click ${orderSide.value === 'buy' ? 'Buy' : 'Sell'} to replace this order in 1 single signature & 1 block.`,
+    'info',
+    5000
+  );
 }
 
 async function cancelOrder(id: number) {
@@ -4731,7 +4759,8 @@ function applyDepthPayload(data: any, pairParam: string) {
       amount,
       total: price * amount,
       orderId: 100 + idx,
-      owner: 'On-Chain'
+      owner: Number(b.pending_count || 0) > 0 ? 'Confirming...' : 'On-Chain',
+      pending: Number(b.pending_count || 0) > 0,
     };
   });
   const parsedAsks = (data?.asks || []).map((a: any, idx: number) => {
@@ -4743,10 +4772,12 @@ function applyDepthPayload(data: any, pairParam: string) {
       amount,
       total: price * amount,
       orderId: 200 + idx,
-      owner: 'On-Chain'
+      owner: Number(a.pending_count || 0) > 0 ? 'Confirming...' : 'On-Chain',
+      pending: Number(a.pending_count || 0) > 0,
     };
   });
-  const depthSig = `${pairParam}:${parsedBids.length}:${parsedAsks.length}:${parsedBids[0]?.price || 0}:${parsedBids[0]?.amount || 0}:${parsedAsks[0]?.price || 0}:${parsedAsks[0]?.amount || 0}`;
+  const pendingSig = `${data?.mempool_pending_txs || 0}:${data?.mempool_reserved_offers || 0}`;
+  const depthSig = `${pairParam}:${pendingSig}:${parsedBids.length}:${parsedAsks.length}:${parsedBids[0]?.price || 0}:${parsedBids[0]?.amount || 0}:${parsedAsks[0]?.price || 0}:${parsedAsks[0]?.amount || 0}`;
   if (depthSig !== lastDepthSig) {
     lastDepthSig = depthSig;
     triggerDepthFlash(parsedAsks, parsedBids);

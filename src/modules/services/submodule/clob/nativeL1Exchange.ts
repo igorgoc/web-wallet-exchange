@@ -159,7 +159,15 @@ export async function announceSignedL1Tx(
   apiBase: string,
   signedTx: SignedTransaction,
   pair: string
-): Promise<{ ok: boolean; hash?: string; message?: string; error?: string }> {
+): Promise<{
+  ok: boolean;
+  hash?: string;
+  message?: string;
+  error?: string;
+  broadcastLatencyMs?: number;
+  overlayLatencyMs?: number;
+  nodesAttempted?: number;
+}> {
   const res = await fetch(`${apiBase}/api/l1-exchange/announce`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
