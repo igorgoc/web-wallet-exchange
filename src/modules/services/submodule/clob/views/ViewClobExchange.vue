@@ -411,7 +411,7 @@
                 v-for="ask in displayedAsks" 
                 :key="ask.orderId" 
                 class="ob-row ask"
-                :class="{ 'row-flash': flashingAskPrices.has(ask.price.toFixed(8)) }"
+                :class="{ 'row-flash': flashingAskPrices.has(ask.price.toFixed(priceDecimals)) }"
                 role="button"
                 tabindex="0"
                 @click="setOrderPrice(ask.price)"
@@ -445,7 +445,7 @@
                 v-for="bid in displayedBids" 
                 :key="bid.orderId" 
                 class="ob-row bid"
-                :class="{ 'row-flash': flashingBidPrices.has(bid.price.toFixed(8)) }"
+                :class="{ 'row-flash': flashingBidPrices.has(bid.price.toFixed(priceDecimals)) }"
                 role="button"
                 tabindex="0"
                 @click="setOrderPrice(bid.price)"
@@ -1582,9 +1582,9 @@ const isBnbPair = computed(() => selectedPair.value === 'XPX/BNB');
 const isTwoHopPair = computed(() => selectedPair.value === 'BNB/USDT');
 const quoteSymbol = computed(() => isBnbPair.value ? 'BNB' : 'USDT');
 const baseSymbol = computed(() => isTwoHopPair.value ? 'BNB' : 'XPX');
-const priceDecimals = computed(() => isTwoHopPair.value ? 2 : (isBnbPair.value ? 8 : 6));
-const priceStep = computed(() => isTwoHopPair.value ? '0.50' : (isBnbPair.value ? '0.00000010' : '0.00005'));
-const priceMin = computed(() => isTwoHopPair.value ? '0.01' : (isBnbPair.value ? '0.00000001' : '0.000001'));
+const priceDecimals = computed(() => isTwoHopPair.value ? 2 : (isBnbPair.value ? 10 : 6));
+const priceStep = computed(() => isTwoHopPair.value ? '0.50' : (isBnbPair.value ? '0.0000000010' : '0.00005'));
+const priceMin = computed(() => isTwoHopPair.value ? '0.01' : (isBnbPair.value ? '0.0000000001' : '0.000001'));
 
 // Pillar 1: 2-of-3 BFT Cryptographically Signed Fair-Price Oracle & Fat-Finger Protection
 const bftOracle = ref<{
@@ -1688,7 +1688,7 @@ function formatPrice(p: number | string | any): string {
   const num = typeof p === 'number' ? p : parseFloat(String(p));
   if (!Number.isFinite(num)) return '0.00';
   if (isTwoHopPair.value) return num.toFixed(2);
-  return isBnbPair.value ? num.toFixed(8) : num.toFixed(6);
+  return isBnbPair.value ? num.toFixed(10) : num.toFixed(6);
 }
 
 function formatCleanPrice(p: number | string | any): string {
@@ -1696,7 +1696,7 @@ function formatCleanPrice(p: number | string | any): string {
   const num = typeof p === 'number' ? p : parseFloat(String(p));
   if (!Number.isFinite(num)) return '0.00';
   if (isTwoHopPair.value) return num.toFixed(2);
-  return isBnbPair.value ? num.toFixed(8) : num.toFixed(6);
+  return isBnbPair.value ? num.toFixed(10) : num.toFixed(6);
 }
 
 function formatCleanTotal(val: number | string | any): string {
@@ -1784,7 +1784,7 @@ function toggleExpandChart() {
 }
 
 function stepPrice(direction: number) {
-  const step = Number(priceStep.value) || (isTwoHopPair.value ? 0.01 : (isBnbPair.value ? 0.00000001 : 0.000001));
+  const step = Number(priceStep.value) || (isTwoHopPair.value ? 0.01 : (isBnbPair.value ? 0.0000000001 : 0.000001));
   const minP = Number(priceMin.value) || step;
   const current = Number(orderPrice.value) || 0;
   const next = Math.max(minP, current + direction * step);
@@ -2253,7 +2253,7 @@ const orderBookMidPrice = computed(() => {
 });
 
 const effectiveOrderPrice = computed(() => {
-  const minTick = isTwoHopPair.value ? 0.01 : (isBnbPair.value ? 0.00000001 : 0.000001);
+  const minTick = isTwoHopPair.value ? 0.01 : (isBnbPair.value ? 0.0000000001 : 0.000001);
   if (orderType.value === 'Market') {
     const basePrice = orderSide.value === 'buy' ? bestAskPrice.value : bestBidPrice.value;
     return orderSide.value === 'buy' ? basePrice * 1.05 : Math.max(minTick, basePrice * 0.95);
@@ -2266,8 +2266,8 @@ const effectiveOrderPrice = computed(() => {
 
 const tickGroupMultiplier = ref<number>(1);
 const tickGroupOptions = computed(() => {
-  const baseTick = isTwoHopPair.value ? 0.1 : (isBnbPair.value ? 0.00000001 : 0.000001);
-  const dec = isTwoHopPair.value ? 2 : (isBnbPair.value ? 8 : 6);
+  const baseTick = isTwoHopPair.value ? 0.1 : (isBnbPair.value ? 0.0000000001 : 0.000001);
+  const dec = isTwoHopPair.value ? 2 : (isBnbPair.value ? 10 : 6);
   return [1, 5, 10, 50].map((mult) => ({
     mult,
     label: (baseTick * mult).toFixed(dec),
@@ -2285,16 +2285,17 @@ function triggerDepthFlash(newAsks: OrderBookEntry[], newBids: OrderBookEntry[])
   const nextBidFlash = new Set<string>();
   const nextAskMap = new Map<string, number>();
   const nextBidMap = new Map<string, number>();
+  const dec = priceDecimals.value;
 
   for (const a of newAsks) {
-    const k = a.price.toFixed(8);
+    const k = a.price.toFixed(dec);
     nextAskMap.set(k, a.amount);
     if (prevAskDepthMap.size > 0 && prevAskDepthMap.get(k) !== a.amount) {
       nextAskFlash.add(k);
     }
   }
   for (const b of newBids) {
-    const k = b.price.toFixed(8);
+    const k = b.price.toFixed(dec);
     nextBidMap.set(k, b.amount);
     if (prevBidDepthMap.size > 0 && prevBidDepthMap.get(k) !== b.amount) {
       nextBidFlash.add(k);
@@ -2317,8 +2318,8 @@ function triggerDepthFlash(newAsks: OrderBookEntry[], newBids: OrderBookEntry[])
 function groupOrderBookRows(rows: OrderBookEntry[], side: 'ask' | 'bid'): OrderBookEntry[] {
   const mult = tickGroupMultiplier.value;
   if (mult <= 1 || rows.length === 0) return rows;
-  const baseTick = isTwoHopPair.value ? 0.1 : (isBnbPair.value ? 0.00000001 : 0.000001);
-  const dec = isTwoHopPair.value ? 2 : (isBnbPair.value ? 8 : 6);
+  const baseTick = isTwoHopPair.value ? 0.1 : (isBnbPair.value ? 0.0000000001 : 0.000001);
+  const dec = isTwoHopPair.value ? 2 : (isBnbPair.value ? 10 : 6);
   const step = baseTick * mult;
   const buckets = new Map<string, OrderBookEntry>();
   for (const r of rows) {
@@ -3144,7 +3145,7 @@ async function confirmFatFingerAndSubmit() {
 // Live Order Submission to Sirius Native L1 Exchange (with 2-Hop Atomic & Pillar 3 Gasless 0-XPX Auto-Routing)
 async function submitOrder() {
   if (isSubmitting.value) return;
-  const tick = isTwoHopPair.value ? 0.01 : (isBnbPair.value ? 0.00000001 : 0.000001);
+  const tick = isTwoHopPair.value ? 0.01 : (isBnbPair.value ? 0.0000000001 : 0.000001);
   const fallbackMid = currentPrice.value || (isTwoHopPair.value ? (bftOracle.value?.markPrice || 575.0) : (isBnbPair.value ? (pancakeOracle.value?.priceBnb || 0.00000014) : (pancakeOracle.value?.priceUsdt || 0.000076)));
   const rawAsk = Number(bestAskPrice.value) || Number(fallbackMid) || tick;
   const rawBid = Number(bestBidPrice.value) || Number(fallbackMid) || tick;
@@ -3593,7 +3594,7 @@ function loadCandlesToChart() {
     priceFormat: {
       type: 'price',
       precision: priceDecimals.value,
-      minMove: isTwoHopPair.value ? 0.01 : (isBnbPair.value ? 0.00000001 : 0.000001),
+      minMove: isTwoHopPair.value ? 0.01 : (isBnbPair.value ? 0.0000000001 : 0.000001),
     },
   });
 
@@ -3742,7 +3743,7 @@ function initTradingViewChart() {
     priceFormat: {
       type: 'price',
       precision: priceDecimals.value,
-      minMove: isTwoHopPair.value ? 0.01 : (isBnbPair.value ? 0.00000001 : 0.000001),
+      minMove: isTwoHopPair.value ? 0.01 : (isBnbPair.value ? 0.0000000001 : 0.000001),
     },
   });
 
@@ -3869,9 +3870,10 @@ function sendWsSubscribe() {
 
 function applyDepthPayload(data: any, pairParam: string) {
   isConnected.value = true;
+  const tickScale = Number(data?.price_tick_scale) > 0 ? Number(data.price_tick_scale) : 100_000_000;
   const parsedBids = (data?.bids || []).map((b: any, idx: number) => {
     const rawDepth = Number(b.total_depth ?? b.total_amount ?? 0);
-    const price = b.price_float !== undefined ? Number(b.price_float) : (Number(b.price) / 100_000_000);
+    const price = b.price_float !== undefined ? Number(b.price_float) : (Number(b.price) / tickScale);
     const amount = rawDepth / 1_000_000;
     return {
       price,
@@ -3884,7 +3886,7 @@ function applyDepthPayload(data: any, pairParam: string) {
   });
   const parsedAsks = (data?.asks || []).map((a: any, idx: number) => {
     const rawDepth = Number(a.total_depth ?? a.total_amount ?? 0);
-    const price = a.price_float !== undefined ? Number(a.price_float) : (Number(a.price) / 100_000_000);
+    const price = a.price_float !== undefined ? Number(a.price_float) : (Number(a.price) / tickScale);
     const amount = rawDepth / 1_000_000;
     return {
       price,
@@ -3896,8 +3898,8 @@ function applyDepthPayload(data: any, pairParam: string) {
     };
   });
   const pendingSig = `${data?.mempool_pending_txs || 0}:${data?.mempool_reserved_offers || 0}`;
-  const bidsDigest = parsedBids.map((b: any) => `${b.price.toFixed(8)}:${b.amount.toFixed(6)}:${b.pending ? 1 : 0}`).join('|');
-  const asksDigest = parsedAsks.map((a: any) => `${a.price.toFixed(8)}:${a.amount.toFixed(6)}:${a.pending ? 1 : 0}`).join('|');
+  const bidsDigest = parsedBids.map((b: any) => `${b.price.toFixed(10)}:${b.amount.toFixed(6)}:${b.pending ? 1 : 0}`).join('|');
+  const asksDigest = parsedAsks.map((a: any) => `${a.price.toFixed(10)}:${a.amount.toFixed(6)}:${a.pending ? 1 : 0}`).join('|');
   const depthSig = `${pairParam}:${pendingSig}:${bidsDigest}#${asksDigest}`;
   if (depthSig !== lastDepthSig) {
     lastDepthSig = depthSig;
