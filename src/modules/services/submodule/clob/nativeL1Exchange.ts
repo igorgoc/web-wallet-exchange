@@ -51,13 +51,24 @@ const TX_TYPE_AGGREGATE_COMPLETE = 16705;
 const TX_TYPE_EXCHANGE_OFFER = 16989;
 
 function u64ToBigInt(u64Obj: any): bigint {
-  if (!u64Obj) return BigInt(0);
+  if (u64Obj === null || u64Obj === undefined) {
+    throw new Error('Malformed UInt64 field: null or undefined');
+  }
   if (typeof u64Obj.toHex === 'function') return BigInt('0x' + u64Obj.toHex());
   if (typeof u64Obj.compact === 'function') return BigInt(u64Obj.compact());
   if (Array.isArray(u64Obj) && u64Obj.length === 2) {
     return (BigInt(u64Obj[1] >>> 0) << BigInt(32)) + BigInt(u64Obj[0] >>> 0);
   }
-  return BigInt(0);
+  if (typeof u64Obj === 'number') {
+    if (!Number.isSafeInteger(u64Obj) || u64Obj < 0) {
+      throw new Error(`Invalid numeric UInt64 value: ${u64Obj}`);
+    }
+    return BigInt(u64Obj);
+  }
+  if (typeof u64Obj === 'string' && /^\d+$/.test(u64Obj.trim())) {
+    return BigInt(u64Obj.trim());
+  }
+  throw new Error('Unsupported UInt64 shape in decoded transaction');
 }
 
 export interface L1TxDescriptor {
@@ -115,14 +126,25 @@ function parseOfferTypeStrict(raw: number | string | undefined): ExchangeOfferTy
   throw new Error(`Invalid Catapult ExchangeOfferType: ${raw} (expected 0=SELL_OFFER or 1=BUY_OFFER)`);
 }
 
+function uint64PositiveFromDecimalStr(val: string | number, label: string): UInt64 {
+  const s = String(val ?? '').trim();
+  if (!/^\d+$/.test(s) || BigInt(s) <= BigInt(0)) {
+    throw new Error(`Security refusal: ${label} must be a positive integer (got ${s || 'empty'})`);
+  }
+  return uint64FromDecimalStr(s);
+}
+
 function buildSingleTransaction(desc: L1TxDescriptor, netType: NetworkType, maxFee: UInt64) {
   if (desc.kind === 'EXCHANGE_OFFER') {
-    const offers = (desc.offers || []).map(
+    if (!Array.isArray(desc.offers) || desc.offers.length === 0) {
+      throw new Error('Security refusal: EXCHANGE_OFFER plan contains no offers');
+    }
+    const offers = desc.offers.map(
       (o) =>
         new ExchangeOffer(
           new MosaicId(o.mosaicId),
-          uint64FromDecimalStr(o.mosaicAmount ?? ''),
-          uint64FromDecimalStr(o.cost ?? ''),
+          uint64PositiveFromDecimalStr(o.mosaicAmount ?? '', 'offer mosaicAmount'),
+          uint64PositiveFromDecimalStr(o.cost ?? '', 'offer cost'),
           parseOfferTypeStrict(o.type),
           PublicAccount.createFromPublicKey(String(o.ownerPublicKey || ''), netType)
         )
@@ -131,21 +153,27 @@ function buildSingleTransaction(desc: L1TxDescriptor, netType: NetworkType, maxF
   }
 
   if (desc.kind === 'ADD_EXCHANGE_OFFER') {
-    const offers = (desc.offers || []).map(
+    if (!Array.isArray(desc.offers) || desc.offers.length === 0) {
+      throw new Error('Security refusal: ADD_EXCHANGE_OFFER plan contains no offers');
+    }
+    const offers = desc.offers.map(
       (o) =>
         new AddExchangeOffer(
           new MosaicId(o.mosaicId),
-          uint64FromDecimalStr(o.mosaicAmount ?? ''),
-          uint64FromDecimalStr(o.cost ?? ''),
+          uint64PositiveFromDecimalStr(o.mosaicAmount ?? '', 'add offer mosaicAmount'),
+          uint64PositiveFromDecimalStr(o.cost ?? '', 'add offer cost'),
           parseOfferTypeStrict(o.type),
-          uint64FromDecimalStr(o.duration || '57600')
+          uint64PositiveFromDecimalStr(o.duration || '57600', 'offer duration')
         )
     );
     return AddExchangeOfferTransaction.create(Deadline.create(), offers, netType, maxFee);
   }
 
   if (desc.kind === 'REMOVE_EXCHANGE_OFFER') {
-    const offers = (desc.offers || []).map(
+    if (!Array.isArray(desc.offers) || desc.offers.length === 0) {
+      throw new Error('Security refusal: REMOVE_EXCHANGE_OFFER plan contains no offers');
+    }
+    const offers = desc.offers.map(
       (o) =>
         new RemoveExchangeOffer(
           new MosaicId(o.mosaicId),
@@ -159,8 +187,8 @@ function buildSingleTransaction(desc: L1TxDescriptor, netType: NetworkType, maxF
     return TransferTransaction.create(
       Deadline.create(),
       Address.createFromRawAddress(String(desc.recipientAddress || '')),
-      [new Mosaic(new MosaicId(String(desc.mosaicId || '')), uint64FromDecimalStr(desc.amountAtomic || '0'))],
-      PlainMessage.create(String(desc.message || 'SiriusDEX L1 Fee').slice(0, 128)),
+      [new Mosaic(new MosaicId(String(desc.mosaicId || '')), uint64PositiveFromDecimalStr(desc.amountAtomic || '0', 'UI fee amount'))],
+      PlainMessage.create(String(desc.message || 'SiriusDEX Fee').slice(0, 128)),
       netType,
       maxFee
     );
@@ -200,6 +228,9 @@ export function buildAndSignL1TxPlan(signer: Account, txPlan: L1TxPlan): SignedT
   const expectedXpxMosaic = CANONICAL_XPX_MOSAIC_BY_NET[signerNetType] || '';
   let uiFeeCount = 0;
   for (const desc of txPlan.transactions) {
+    if (!desc || typeof desc !== 'object') {
+      throw new Error('Security refusal: malformed transaction descriptor in txPlan');
+    }
     if (desc.kind === 'TRANSFER_UI_FEE') {
       uiFeeCount += 1;
       if (uiFeeCount > 1) {

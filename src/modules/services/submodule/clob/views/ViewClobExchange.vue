@@ -17,7 +17,7 @@
           <span>Wallet</span>
         </button>
 
-        <!-- Trading Pair Switcher (XPX/USDT, XPX/BNB & 2-Hop Atomic BNB/USDT) -->
+        <!-- Trading Pair Switcher -->
         <div class="pair-selector">
           <button 
             type="button"
@@ -40,25 +40,26 @@
             class="pair-tab-btn" 
             :class="{ active: selectedPair === 'BNB/USDT' }"
             @click="switchPair('BNB/USDT')"
-            title="2-Hop Atomic Swap: USDT ↔ XPX ↔ BNB in 1 signature & 1 block"
           >
-            BNB / USDT <span class="text-[9px] text-emerald-400 font-bold ml-0.5">2-HOP</span>
+            BNB / USDT
           </button>
         </div>
 
         <div class="stat-item main-price mobile-hide">
           <span class="stat-val font-mono stat-price-white">{{ formatCleanPrice(currentPrice) }}</span>
-          <span class="stat-change" :class="lastTradeSide === 'buy' ? 'up' : 'down'">{{ isTwoHopPair ? '1-Block 2-Hop' : 'Native L1' }}</span>
+          <span class="stat-change font-mono" :class="change24h >= 0 ? 'up' : 'down'">
+            {{ change24h > 0 ? `+${change24h.toFixed(2)}%` : `${change24h.toFixed(2)}%` }}
+          </span>
         </div>
 
-        <!-- Pillar 1: Verified Fair-Price Oracle Indicator -->
+        <!-- Reference Index Price -->
         <div
           v-if="bftOracle && bftOracle.markPrice > 0"
           class="stat-item mobile-hide"
-          :title="`Verified Fair Price (${bftOracle.quorumCount}/${bftOracle.quorumTotal} oracle nodes signed) • Source: ${bftOracle.source}`"
+          title="Reference market index price"
         >
-          <span class="stat-lbl text-emerald-400">Fair Price ({{ bftOracle.quorumCount }}/{{ bftOracle.quorumTotal }} ✓)</span>
-          <span class="stat-val font-mono text-emerald-300">{{ formatCleanPrice(bftOracle.markPrice) }}</span>
+          <span class="stat-lbl">Index Price</span>
+          <span class="stat-val font-mono text-slate-200">{{ formatCleanPrice(bftOracle.markPrice) }}</span>
         </div>
 
         <div class="stat-sep mobile-hide"></div>
@@ -78,55 +79,45 @@
       </div>
 
       <div class="header-right">
-        <!-- User Active Wallet & Main Wallet Direct L1 Balances (Desktop) -->
+        <!-- Active Wallet Balances (Desktop) -->
         <div class="wallet-balance-area font-mono mobile-hide" v-if="activeAccount">
           <template v-if="isOnChainFetched">
-            <span class="bal-val text-emerald-400" title="Main Wallet XPX (Direct L1, 1 XPX reserved for gas)">{{ totalAvailableXpx.toLocaleString(undefined, { maximumFractionDigits: 0 }) }} XPX</span>
+            <span class="bal-val text-slate-200" title="Available XPX balance">{{ totalAvailableXpx.toLocaleString(undefined, { maximumFractionDigits: 0 }) }} XPX</span>
             <span class="bal-sep">•</span>
-            <span v-if="isBnbPair || isTwoHopPair" class="bal-val text-emerald-400" title="Main Wallet BNB (Direct L1)">{{ totalAvailableBnb.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 4 }) }} BNB</span>
+            <span v-if="isBnbPair || isTwoHopPair" class="bal-val text-slate-200" title="Available BNB balance">{{ totalAvailableBnb.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 4 }) }} BNB</span>
             <span v-if="isTwoHopPair" class="bal-sep">•</span>
-            <span v-if="!isBnbPair" class="bal-val text-emerald-400" title="Main Wallet USDT (Direct L1)">${{ totalAvailableUsdt.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 }) }} USDT</span>
+            <span v-if="!isBnbPair" class="bal-val text-slate-200" title="Available USDT balance">${{ totalAvailableUsdt.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 }) }} USDT</span>
           </template>
-          <span v-else class="bal-val text-slate-400" title="Syncing Main Wallet L1 balances">Syncing balance...</span>
-          <span class="bal-sep">•</span>
-          <button
-            type="button"
-            class="header-action-pill pill-activated"
-            disabled
-            title="100% Non-Custodial Sirius Native L1 Exchange (catapult.plugins.exchange) — Trades execute directly from your Main Wallet."
-          >
-            L1 Direct Wallet
-          </button>
+          <span v-else class="bal-val text-slate-400">Syncing balance...</span>
         </div>
 
-        <!-- Direct Faucet Button (Testnet only) -->
+        <!-- Testnet Faucet Button -->
         <button 
           v-if="getActiveNetworkId() !== 184 && isFaucetSupported" 
           type="button" 
           class="mobile-faucet-btn" 
           @click="claimFaucet" 
           :disabled="isClaimingFaucet"
-          title="Claim free testnet XPX, USDT & BNB"
+          title="Get test funds for this wallet"
         >
-          <span class="faucet-drop" :class="{ 'spin-pulse': isClaimingFaucet }">💧</span>
           <span class="faucet-txt">{{ isClaimingFaucet ? 'Claiming...' : 'Faucet' }}</span>
         </button>
 
-        <!-- Small Dot Connection Indicator -->
-        <div class="conn-dot-container flex-shrink-0" :title="isConnected ? 'Connected to Sirius L1 DEX' : 'Offline'">
+        <!-- Connection Status Dot -->
+        <div class="conn-dot-container flex-shrink-0" :title="isConnected ? 'Connected' : 'Reconnecting...'">
           <span class="conn-dot" :class="isConnected ? 'online' : 'offline'"></span>
         </div>
       </div>
     </header>
 
-    <!-- Fail-Closed Mainnet Endpoint Notice (prevents Mainnet X... wallets from ever hitting Testnet 2) -->
+    <!-- Mainnet Endpoint Notice -->
     <div
       v-if="!isClobEndpointReady"
-      class="mx-1 mt-1 mb-1 px-4 py-2.5 rounded-lg border border-amber-400/70 bg-amber-500/15 text-amber-200 text-xs flex items-center justify-between gap-3"
+      class="mx-1 mt-1 mb-1 px-4 py-2.5 rounded-lg border border-amber-400/40 bg-amber-500/10 text-amber-200 text-xs flex items-center justify-between gap-3"
     >
       <div>
-        <strong class="text-amber-300">Sirius Mainnet L1 Exchange Gateway Not Yet Configured:</strong>
-        Your Mainnet wallet is protected by our fail-closed network guard and will never connect to Testnet 2. Configure <code>VITE_CLOB_MAINNET_API_URL</code> (HTTPS) once your Mainnet gateway domain is live.
+        <strong class="text-amber-300">Mainnet trading is not enabled yet.</strong>
+        Your mainnet wallet is protected and will never connect to testnet.
       </div>
     </div>
 
@@ -184,10 +175,11 @@
             <button 
               v-if="activeTab === 'orders' && myOpenOrders.length > 0" 
               class="cancel-all-btn" 
+              :disabled="cancellingAllOrders"
               @click="cancelAllOrders" 
-              title="Cancel all open orders on this pair"
+              title="Cancel all open orders"
             >
-              Cancel All
+              {{ cancellingAllOrders ? 'Cancelling...' : 'Cancel All' }}
             </button>
           </div>
 
@@ -197,18 +189,18 @@
               <table class="clob-table">
                 <thead>
                   <tr>
-                    <th>Order ID</th>
+                    <th>Order</th>
                     <th>Type</th>
                     <th>Side</th>
                     <th>Price ({{ quoteSymbol }})</th>
                     <th>Amount ({{ baseSymbol }})</th>
                     <th>Filled</th>
-                    <th>Blockchain Status</th>
+                    <th>Status</th>
                     <th class="text-right">Action</th>
                   </tr>
                 </thead>
                 <tbody>
-                  <!-- Pending + Confirmed Resting Native L1 Open Orders -->
+                  <!-- Pending + Confirmed Open Orders -->
                   <tr
                     v-for="order in displayedOpenOrders"
                     :key="order.id"
@@ -221,13 +213,13 @@
                         target="_blank"
                         rel="noopener noreferrer"
                         class="text-sky-400 hover:text-sky-300 underline"
-                        :title="`View transaction ${order.txHash} on Sirius Explorer`"
+                        title="View transaction in explorer"
                       >
                         {{ shortTxHash(order.txHash) }} ↗
                       </a>
-                      <span v-else>#{{ order.id }}</span>
+                      <span v-else>{{ order.id }}</span>
                     </td>
-                    <td>{{ order.type || 'L1 Limit' }}</td>
+                    <td>{{ order.type || 'Limit' }}</td>
                     <td :class="order.side === 'Buy' ? 'text-emerald-400' : 'text-rose-400'" class="font-bold">
                       {{ order.side }}
                     </td>
@@ -235,7 +227,7 @@
                     <td class="font-mono">{{ formatBaseQty(order.amount) }}</td>
                     <td class="font-mono">{{ order.filled || '0%' }}</td>
                     <td>
-                      <!-- Pending Limit Order (Unconfirmed / Confirmed / Failed) -->
+                      <!-- Pending Limit Order -->
                       <span
                         v-if="order.pendingTx"
                         class="l1-status-pill"
@@ -254,13 +246,13 @@
                         <span class="l1-pulse-dot"></span>
                         <span>{{ formatTxCountdown(order.cancelTx) }}</span>
                       </span>
-                      <!-- Confirmed Resting On-Chain Order -->
+                      <!-- Open Order -->
                       <span
                         v-else
                         class="l1-status-pill pill-confirmed"
-                        :title="order.status || 'Confirmed on Sirius L1'"
+                        :title="order.status || 'Open order'"
                       >
-                        <span>✓ On-Chain{{ order.confirmedHeight ? ` · #${order.confirmedHeight.toLocaleString()}` : '' }}</span>
+                        <span>Open</span>
                       </span>
                     </td>
                     <td class="text-right">
@@ -282,13 +274,13 @@
                         <button
                           type="button"
                           class="cancel-btn mr-1.5"
-                          style="border-color: rgba(56, 189, 248, 0.45); color: #38bdf8;"
+                          style="border-color: rgba(148, 163, 184, 0.35); color: #cbd5e1;"
                           @click="prefillEditL1Order(order)"
-                          title="Modify price or size atomically in 1 single block (Remove + Add)"
+                          title="Edit order price or amount"
                         >
                           Edit
                         </button>
-                        <button class="cancel-btn" @click="cancelOrder(order.id)">Cancel</button>
+                        <button class="cancel-btn" @click="cancelOrder(order.id, order.pair)">Cancel</button>
                       </template>
                     </td>
                   </tr>
@@ -309,7 +301,7 @@
                     <th>Price ({{ quoteSymbol }})</th>
                     <th>Amount ({{ baseSymbol }})</th>
                     <th class="text-right">Total ({{ quoteSymbol }})</th>
-                    <th class="text-right">Blockchain Status</th>
+                    <th class="text-right">Status</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -341,26 +333,26 @@
                         target="_blank"
                         rel="noopener noreferrer"
                         class="l1-status-pill pill-confirmed hover:underline"
-                        :title="`Confirmed on Sirius L1 • View ${trade.txHash}`"
+                        :title="`View transaction${trade.blockHeight ? ` (Block #${trade.blockHeight.toLocaleString()})` : ''} in explorer`"
                       >
-                        <span>✓ Confirmed{{ trade.blockHeight ? ` · #${trade.blockHeight.toLocaleString()}` : '' }} ↗</span>
+                        <span>Confirmed ↗</span>
                       </a>
                       <span v-else class="l1-status-pill pill-confirmed">
-                        <span>✓ Confirmed</span>
+                        <span>Confirmed</span>
                       </span>
                       <button
                         v-if="trade.pendingTx && trade.pendingTx.stage === 'failed'"
                         type="button"
                         class="ml-1.5 text-[11px] text-slate-400 hover:text-slate-200"
                         @click="dismissPendingL1Tx(trade.pendingTx.txHash)"
-                        title="Dismiss failed transaction"
+                        title="Dismiss"
                       >
                         ✕
                       </button>
                     </td>
                   </tr>
                   <tr v-if="displayedMyTrades.length === 0">
-                    <td colspan="6" class="empty-state">No personal trades executed yet</td>
+                    <td colspan="6" class="empty-state">No trades yet</td>
                   </tr>
                 </tbody>
               </table>
@@ -483,7 +475,7 @@
           <div v-else class="market-trades-container">
             <div class="ob-table-header">
               <span>Price ({{ quoteSymbol }})</span>
-              <span class="text-right">Size (XPX)</span>
+              <span class="text-right">Size ({{ baseSymbol }})</span>
               <span class="text-right">Time</span>
             </div>
             <div class="market-trades-list">
@@ -516,7 +508,7 @@
               class="lock-session-pill"
               title="Lock trading session"
             >
-              🔒 Lock Session
+              Lock
             </button>
           </div>
 
@@ -613,18 +605,18 @@
             </div>
           </div>
 
-          <!-- Pillar 3: Gasless 0-XPX Onboarding Banner -->
-          <div v-if="isGaslessEligible" class="mb-2 px-2.5 py-1.5 rounded bg-cyan-950/50 border border-cyan-500/35 text-[11px] text-cyan-200">
-            ⚡ <strong>Gasless Onboarding Active:</strong> 0 XPX needed — network gas is sponsored (1 XPX deducted from your trade).
+          <!-- Gas-Free First Trade Notice -->
+          <div v-if="isGaslessEligible" class="mb-2 px-2.5 py-1.5 rounded bg-slate-800/70 border border-slate-700 text-[11px] text-slate-200">
+            No XPX needed for gas — a 1 XPX network fee will be covered from this trade.
           </div>
 
-          <!-- Pillar 1: Inline Fat-Finger Protection Alert -->
+          <!-- Inline Price Warning -->
           <div
             v-if="fatFingerCheck.isFatFinger"
             class="mb-2 px-2.5 py-1.5 rounded text-[11px] font-medium"
-            :class="fatFingerCheck.severity === 'block' ? 'bg-rose-950/70 border border-rose-500/50 text-rose-200' : 'bg-amber-950/60 border border-amber-500/40 text-amber-200'"
+            :class="fatFingerCheck.severity === 'block' ? 'bg-rose-950/60 border border-rose-500/40 text-rose-200' : 'bg-amber-950/50 border border-amber-500/35 text-amber-200'"
           >
-            ⚠️ <strong>Fat-Finger Guard:</strong> Price is <strong>{{ fatFingerCheck.worsePct }}%</strong> worse than {{ fatFingerCheck.referenceLabel }} ({{ formatCleanPrice(fatFingerCheck.fairPrice) }}).
+            <strong>Price Warning:</strong> Your price is <strong>{{ fatFingerCheck.worsePct }}%</strong> {{ orderSide === 'buy' ? 'above' : 'below' }} {{ fatFingerCheck.referenceLabel.toLowerCase() }} ({{ formatCleanPrice(fatFingerCheck.fairPrice) }}).
           </div>
 
           <!-- Order Summary -->
@@ -646,7 +638,7 @@
             class="submit-trade-btn btn-unlock"
             @click="router.push({ name: 'Home' })"
           >
-            Log In / Connect Wallet
+            Connect Wallet
           </button>
           <button 
             v-else-if="getActiveNetworkId() === 184 && !sessionTradingPrivateKey"
@@ -654,7 +646,7 @@
             class="submit-trade-btn btn-unlock"
             @click="pendingAction = 'order'; showPasswordModal = true; passwordError = ''"
           >
-            Unlock to trade
+            Unlock to Trade
           </button>
           <button 
             v-else
@@ -668,15 +660,15 @@
           >
             <span v-if="isSubmitting" class="flex items-center justify-center gap-2">
               <span class="inline-block w-3 h-3 border-2 border-white border-t-transparent rounded-full animate-spin"></span>
-              <span>{{ isGaslessEligible ? 'Signing Gasless L1 Trade...' : 'Broadcasting to Sirius L1...' }}</span>
+              <span>Placing Order...</span>
             </span>
             <span v-else-if="!orderAmount || Number(orderAmount) <= 0">
               Enter Amount
             </span>
             <span v-else-if="isInsufficientTotalBalance">
-              {{ orderSide === 'buy' ? `Insufficient ${quoteSymbol} in Wallet` : `Insufficient ${baseSymbol} in Wallet` }}
+              {{ orderSide === 'buy' ? `Insufficient ${quoteSymbol}` : `Insufficient ${baseSymbol}` }}
             </span>
-            <span v-else>{{ isGaslessEligible ? `Buy ${baseSymbol} (Gasless 0-XPX)` : (orderSide === 'buy' ? `Buy ${baseSymbol}` : `Sell ${baseSymbol}`) }}</span>
+            <span v-else>{{ orderSide === 'buy' ? `Buy ${baseSymbol}` : `Sell ${baseSymbol}` }}</span>
           </button>
         </div>
       </section>
@@ -730,7 +722,7 @@
             <span class="text-slate-700">•</span>
             <span><span class="text-slate-500">L</span> {{ formatCleanPrice(low24h) }}</span>
             <span class="text-slate-700">•</span>
-            <span><span class="text-slate-500">Vol</span> {{ formatCompactNumber(volume24h) }} XPX</span>
+            <span><span class="text-slate-500">Vol</span> {{ formatBaseQty(volume24h) }} {{ baseSymbol }}</span>
           </div>
           <div class="tv-chart-container mobile-tv-chart" ref="chartContainerMobileRef"></div>
         </div>
@@ -744,7 +736,6 @@
           :class="{ active: mobileTradeTab === 'trade' }" 
           @click="mobileTradeTab = 'trade'"
         >
-          <span class="segment-icon">⚡</span>
           <span>Trade</span>
         </button>
         <button 
@@ -753,7 +744,6 @@
           :class="{ active: mobileTradeTab === 'book' }" 
           @click="mobileTradeTab = 'book'"
         >
-          <span class="segment-icon">📖</span>
           <span>Order Book</span>
         </button>
         <button 
@@ -762,7 +752,6 @@
           :class="{ active: mobileTradeTab === 'orders' }" 
           @click="mobileTradeTab = 'orders'"
         >
-          <span class="segment-icon">📋</span>
           <span>Orders</span>
           <span v-if="myOpenOrders.length > 0" class="mobile-order-badge">{{ myOpenOrders.length }}</span>
         </button>
@@ -770,21 +759,22 @@
 
       <!-- 3. TAB A: TRADE TICKET (Full-width, clean, spacious) -->
       <div v-show="mobileTradeTab === 'trade' && !isChartExpanded" class="mobile-trade-view">
-        <!-- Available Main Wallet L1 Balances Card -->
+        <!-- Available Wallet Balances Card -->
         <div class="mobile-bal-card">
           <div class="flex justify-between items-center gap-2 text-xs">
             <div v-if="activeAccount" class="flex items-center gap-1.5 min-w-0 truncate">
-              <span class="text-slate-400">Wallet:</span>
+              <span class="text-slate-400">Balance:</span>
               <template v-if="isOnChainFetched">
-                <span class="text-emerald-400 font-mono font-bold">{{ totalAvailableXpx.toLocaleString(undefined, { maximumFractionDigits: 0 }) }} XPX</span>
+                <span class="text-slate-200 font-mono font-semibold">{{ totalAvailableXpx.toLocaleString(undefined, { maximumFractionDigits: 0 }) }} XPX</span>
                 <span class="text-slate-600">•</span>
-                <span v-if="isBnbPair || isTwoHopPair" class="text-emerald-400 font-mono font-bold">{{ totalAvailableBnb.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 4 }) }} BNB</span>
-                <span v-if="!isBnbPair" class="text-emerald-400 font-mono font-bold">${{ totalAvailableUsdt.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 }) }} USDT</span>
+                <span v-if="isBnbPair || isTwoHopPair" class="text-slate-200 font-mono font-semibold">{{ totalAvailableBnb.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 4 }) }} BNB</span>
+                <span v-if="isTwoHopPair" class="text-slate-600">•</span>
+                <span v-if="!isBnbPair" class="text-slate-200 font-mono font-semibold">${{ totalAvailableUsdt.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 }) }} USDT</span>
               </template>
               <span v-else class="text-slate-400 font-mono">Syncing...</span>
             </div>
             <div v-else class="text-slate-400 text-[11px]">
-              Connect wallet to trade directly on Sirius Native L1 DEX
+              Connect your wallet to start trading
             </div>
             <button
               v-if="activeAccount && getActiveNetworkId() === 184 && sessionTradingPrivateKey"
@@ -793,21 +783,13 @@
               class="lock-session-pill flex-shrink-0"
               title="Lock trading session"
             >
-              🔒 Lock
+              Lock
             </button>
           </div>
 
-          <div v-if="activeAccount" class="mobile-action-pills">
-            <button
-              type="button"
-              class="header-action-pill pill-activated"
-              disabled
-              title="100% Non-Custodial Native Sirius L1 Exchange — Trades execute directly from your Main Wallet."
-            >
-              L1 Direct Wallet
-            </button>
-            <span v-if="bftOracle && bftOracle.markPrice > 0" class="text-[11px] font-mono text-emerald-300 ml-auto">
-              Fair: {{ formatCleanPrice(bftOracle.markPrice) }} ({{ bftOracle.quorumCount }}/{{ bftOracle.quorumTotal }} ✓)
+          <div v-if="activeAccount && bftOracle && bftOracle.markPrice > 0" class="mobile-action-pills">
+            <span class="text-[11px] font-mono text-slate-400">
+              Index: <span class="text-slate-200">{{ formatCleanPrice(bftOracle.markPrice) }}</span>
             </span>
           </div>
         </div>
@@ -822,7 +804,7 @@
               :class="{ 'active-buy': orderSide === 'buy' }" 
               @click="orderSide = 'buy'"
             >
-              Buy XPX
+              Buy {{ baseSymbol }}
             </button>
             <button 
               type="button"
@@ -830,7 +812,7 @@
               :class="{ 'active-sell': orderSide === 'sell' }" 
               @click="orderSide = 'sell'"
             >
-              Sell XPX
+              Sell {{ baseSymbol }}
             </button>
           </div>
 
@@ -844,7 +826,7 @@
               :class="{ active: orderType === t }"
               @click="orderType = t"
             >
-              {{ t }} Order
+              {{ t }}
             </button>
           </div>
 
@@ -933,15 +915,15 @@
             </div>
           </div>
 
-          <div v-if="isGaslessEligible" class="mb-2 px-2.5 py-1.5 rounded bg-cyan-950/50 border border-cyan-500/35 text-[11px] text-cyan-200">
-            ⚡ <strong>Gasless First-Trade:</strong> 0 XPX needed (1 XPX fee from trade).
+          <div v-if="isGaslessEligible" class="mb-2 px-2.5 py-1.5 rounded bg-slate-800/70 border border-slate-700 text-[11px] text-slate-200">
+            No XPX needed for gas — 1 XPX fee covered from this trade.
           </div>
           <div
             v-if="fatFingerCheck.isFatFinger"
             class="mb-2 px-2.5 py-1.5 rounded text-[11px] font-medium"
-            :class="fatFingerCheck.severity === 'block' ? 'bg-rose-950/70 border border-rose-500/50 text-rose-200' : 'bg-amber-950/60 border border-amber-500/40 text-amber-200'"
+            :class="fatFingerCheck.severity === 'block' ? 'bg-rose-950/60 border border-rose-500/40 text-rose-200' : 'bg-amber-950/50 border border-amber-500/35 text-amber-200'"
           >
-            ⚠️ <strong>Fat-Finger Guard:</strong> {{ fatFingerCheck.worsePct }}% worse than {{ fatFingerCheck.referenceLabel }} ({{ formatCleanPrice(fatFingerCheck.fairPrice) }}).
+            <strong>Price Warning:</strong> {{ fatFingerCheck.worsePct }}% {{ orderSide === 'buy' ? 'above' : 'below' }} {{ fatFingerCheck.referenceLabel.toLowerCase() }} ({{ formatCleanPrice(fatFingerCheck.fairPrice) }}).
           </div>
 
           <!-- Order Total / Fee Details -->
@@ -986,18 +968,18 @@
           >
             <span v-if="isSubmitting" class="flex items-center justify-center gap-1.5">
               <span class="inline-block w-3.5 h-3.5 border-2 border-white border-t-transparent rounded-full animate-spin"></span>
-              <span>{{ isGaslessEligible ? 'Gasless Signing...' : 'Broadcasting...' }}</span>
+              <span>Placing Order...</span>
             </span>
             <span v-else-if="!orderAmount || Number(orderAmount) <= 0">Enter Amount</span>
             <span v-else-if="isInsufficientTotalBalance">Insufficient {{ orderSide === 'buy' ? quoteSymbol : baseSymbol }}</span>
-            <span v-else>{{ isGaslessEligible ? `Buy ${baseSymbol} (Gasless)` : (orderSide === 'buy' ? `Buy ${baseSymbol}` : `Sell ${baseSymbol}`) }}</span>
+            <span v-else>{{ orderSide === 'buy' ? `Buy ${baseSymbol}` : `Sell ${baseSymbol}` }}</span>
           </button>
         </div>
 
         <!-- Mini Live Order Book Strip Below Ticket (Top 3 Asks, Mid, Top 3 Bids) -->
         <div class="mobile-mini-book-card mt-3">
           <div class="flex justify-between items-center px-3 py-2 border-b border-[#14221c]">
-            <span class="text-xs font-bold text-slate-300">Live Order Book Quick-Fill</span>
+            <span class="text-xs font-bold text-slate-300">Order Book</span>
             <button type="button" class="text-xs text-emerald-400 hover:underline font-semibold" @click="mobileTradeTab = 'book'">
               Full Book ({{ asks.length + bids.length }}) →
             </button>
@@ -1012,7 +994,7 @@
                 @click="setOrderPrice(ask.price)"
               >
                 <span class="font-mono text-rose-400 text-xs font-bold">{{ formatCleanPrice(ask.price) }}</span>
-                <span class="font-mono text-slate-400 text-xs">{{ formatCompactNumber(ask.amount) }} XPX</span>
+                <span class="font-mono text-slate-400 text-xs">{{ formatBaseQty(ask.amount) }} {{ baseSymbol }}</span>
               </div>
             </div>
             <!-- Mid Price -->
@@ -1031,7 +1013,7 @@
                 @click="setOrderPrice(bid.price)"
               >
                 <span class="font-mono text-emerald-400 text-xs font-bold">{{ formatCleanPrice(bid.price) }}</span>
-                <span class="font-mono text-slate-400 text-xs">{{ formatCompactNumber(bid.amount) }} XPX</span>
+                <span class="font-mono text-slate-400 text-xs">{{ formatBaseQty(bid.amount) }} {{ baseSymbol }}</span>
               </div>
             </div>
           </div>
@@ -1068,14 +1050,14 @@
                     <span class="l1-pulse-dot"></span>
                     <span>{{ formatTxCountdown(order.cancelTx) }}</span>
                   </span>
-                  <span v-else class="l1-status-pill pill-confirmed text-[10px]">✓ On-Chain</span>
+                  <span v-else class="l1-status-pill pill-confirmed text-[10px]">Open</span>
                 </div>
               </div>
               <button
                 v-if="!order.pendingTx && !order.cancelTx"
                 type="button"
                 class="cancel-btn text-[10px] py-1 px-3"
-                @click="cancelOrder(order.id)"
+                @click="cancelOrder(order.id, order.pair)"
               >
                 Cancel
               </button>
@@ -1087,42 +1069,42 @@
         </div>
       </div>
 
-      <!-- 4. TAB B: DEDICATED FULL-WIDTH ORDER BOOK (No squeezing!) -->
+      <!-- 4. TAB B: DEDICATED FULL-WIDTH ORDER BOOK -->
       <div v-show="mobileTradeTab === 'book' && !isChartExpanded" class="mobile-book-full-view">
         <div class="panel book-panel mobile-book-panel">
           <div class="panel-header flex justify-between items-center">
-            <span class="font-bold text-slate-200 text-xs">Live Order Book</span>
+            <span class="font-bold text-slate-200 text-xs">Order Book</span>
             <div class="text-[11px] font-mono text-slate-400">
               Spread: <span class="text-slate-200">{{ formatCleanPrice(spread) }}</span> ({{ spreadPct }}%)
             </div>
           </div>
           <div class="ob-table-header px-3 py-1.5 text-[11px] text-slate-400 grid grid-cols-3 border-b border-slate-800">
             <span>Price ({{ quoteSymbol }})</span>
-            <span class="text-right">Size (XPX)</span>
+            <span class="text-right">Size ({{ baseSymbol }})</span>
             <span class="text-right">Total ({{ quoteSymbol }})</span>
           </div>
-          <!-- Full Asks List -->
+          <!-- Full Asks List (best ask nearest to mid spread) -->
           <div class="mobile-full-ob-list">
             <div 
-              v-for="ask in asks.slice(0, 10)" 
+              v-for="ask in asks.slice(0, 10).reverse()" 
               :key="ask.orderId" 
               class="ob-row mobile-ob-full-row ask cursor-pointer"
               @click="setOrderPrice(ask.price); mobileTradeTab = 'trade'"
-              title="Tap to fill price into trade ticket"
+              title="Tap to fill price"
             >
               <div class="ob-depth-bar" :style="{ width: calcDepth(ask.amount, maxAskDepth) + '%' }"></div>
               <span class="ob-cell font-mono text-rose-400 font-bold text-xs">{{ formatCleanPrice(ask.price) }}</span>
               <span class="ob-cell font-mono text-right text-slate-300 text-xs">{{ formatBaseQty(ask.amount) }}</span>
-              <span class="ob-cell font-mono text-right text-slate-400 text-xs">{{ (ask.price * ask.amount).toFixed(2) }}</span>
+              <span class="ob-cell font-mono text-right text-slate-400 text-xs">{{ formatCleanTotal(ask.price * ask.amount) }}</span>
             </div>
             <div v-if="asks.length === 0" class="empty-state py-4 text-xs">No asks available</div>
           </div>
           <!-- Mid Market Bar -->
           <div class="mobile-ob-mid px-3 py-2 my-1">
             <span class="font-mono font-bold text-sm" :class="lastTradeSide === 'buy' ? 'text-emerald-400' : 'text-rose-400'">
-              {{ formatCleanPrice(currentPrice) }} {{ quoteSymbol }}
+              {{ formatCleanPrice(orderBookMidPrice) }} {{ quoteSymbol }}
             </span>
-            <span class="text-xs text-slate-400 font-mono">24h Spread: {{ spreadPct }}%</span>
+            <span class="text-xs text-slate-400 font-mono">Spread: {{ spreadPct }}%</span>
           </div>
           <!-- Full Bids List -->
           <div class="mobile-full-ob-list">
@@ -1131,12 +1113,12 @@
               :key="bid.orderId" 
               class="ob-row mobile-ob-full-row bid cursor-pointer"
               @click="setOrderPrice(bid.price); mobileTradeTab = 'trade'"
-              title="Tap to fill price into trade ticket"
+              title="Tap to fill price"
             >
               <div class="ob-depth-bar" :style="{ width: calcDepth(bid.amount, maxBidDepth) + '%' }"></div>
               <span class="ob-cell font-mono text-emerald-400 font-bold text-xs">{{ formatCleanPrice(bid.price) }}</span>
               <span class="ob-cell font-mono text-right text-slate-300 text-xs">{{ formatBaseQty(bid.amount) }}</span>
-              <span class="ob-cell font-mono text-right text-slate-400 text-xs">{{ (bid.price * bid.amount).toFixed(2) }}</span>
+              <span class="ob-cell font-mono text-right text-slate-400 text-xs">{{ formatCleanTotal(bid.price * bid.amount) }}</span>
             </div>
             <div v-if="bids.length === 0" class="empty-state py-4 text-xs">No bids available</div>
           </div>
@@ -1169,10 +1151,11 @@
               v-if="activeTab === 'orders' && myOpenOrders.length > 0" 
               type="button"
               class="cancel-all-btn" 
+              :disabled="cancellingAllOrders"
               @click="cancelAllOrders" 
-              title="Cancel all open orders on this pair"
+              title="Cancel all open orders"
             >
-              Cancel All
+              {{ cancellingAllOrders ? 'Cancelling...' : 'Cancel All' }}
             </button>
           </div>
 
@@ -1183,7 +1166,7 @@
                 <p class="text-slate-400">No open orders</p>
               </div>
               <div v-else class="mobile-order-cards">
-                <!-- Pending + Confirmed Resting Native L1 Open Orders Cards -->
+                <!-- Pending + Confirmed Open Orders Cards -->
                 <div v-for="order in displayedOpenOrders" :key="order.id" class="mobile-order-card">
                   <div class="mobile-order-card-header">
                     <span :class="order.side === 'Buy' ? 'text-emerald-400' : 'text-rose-400'" class="font-bold text-sm">
@@ -1201,7 +1184,7 @@
                       <span class="l1-pulse-dot"></span>
                       <span>{{ formatTxCountdown(order.cancelTx) }}</span>
                     </span>
-                    <span v-else class="l1-status-pill pill-confirmed">✓ On-Chain</span>
+                    <span v-else class="l1-status-pill pill-confirmed">Open</span>
                   </div>
                   <div class="mobile-order-card-body">
                     <div class="mobile-order-field">
@@ -1230,7 +1213,7 @@
                       v-else-if="!order.pendingTx && !order.cancelTx"
                       type="button"
                       class="cancel-btn mobile-cancel-btn"
-                      @click="cancelOrder(order.id)"
+                      @click="cancelOrder(order.id, order.pair)"
                     >
                       Cancel Order
                     </button>
@@ -1242,10 +1225,10 @@
             <!-- My Trades Cards -->
             <div v-if="activeTab === 'myTrades'" class="table-container">
               <div v-if="displayedMyTrades.length === 0" class="empty-state py-12">
-                <p class="text-slate-400">No personal trades executed yet</p>
+                <p class="text-slate-400">No trades yet</p>
               </div>
               <div v-else class="mobile-trade-cards">
-                <div v-for="(trade, idx) in displayedMyTrades" :key="trade.txHash || idx" class="mobile-trade-card">
+                <div v-for="(trade, idx) in displayedMyTrades" :key="trade.txHash || `${trade.time}-${trade.side}-${trade.price}-${trade.amount}-${idx}`" class="mobile-trade-card">
                   <div class="flex justify-between items-center text-xs">
                     <span :class="trade.side === 'buy' ? 'text-emerald-400' : 'text-rose-400'" class="font-bold uppercase">
                       {{ trade.side }}
@@ -1266,7 +1249,7 @@
                       <span>{{ formatTxCountdown(trade.pendingTx) }}</span>
                     </span>
                     <span v-else class="l1-status-pill pill-confirmed">
-                      ✓ Confirmed{{ trade.blockHeight ? ` · #${trade.blockHeight.toLocaleString()}` : '' }}
+                      Confirmed
                     </span>
                     <span class="text-slate-400 font-mono">
                       Total: {{ formatCleanTotal(trade.price * trade.amount) }} {{ quoteSymbol }}
@@ -1285,10 +1268,9 @@
       <div class="modal-card">
         <div class="modal-header">
           <div class="modal-title">
-            <span class="modal-icon">🔐</span>
             <div>
-              <h3>Unlock</h3>
-              <p class="modal-subtitle">It will lock again after 20 minutes of inactivity.</p>
+              <h3>Unlock Wallet</h3>
+              <p class="modal-subtitle">Locks automatically after 20 minutes of inactivity.</p>
             </div>
           </div>
           <button class="modal-close-btn" @click="closePasswordModal">✕</button>
@@ -1320,13 +1302,12 @@
       </div>
     </div>
 
-    <!-- Pillar 1: Fair-Price Fat-Finger Protection Confirmation Modal -->
+    <!-- Price Confirmation Modal -->
     <div v-if="showFatFingerModal" class="modal-overlay" style="z-index: 10050" @click.self="showFatFingerModal = false">
       <div class="modal-card">
         <div class="modal-header">
           <div class="modal-title">
-            <span class="modal-icon">⚠️</span>
-            <h3>Fat-Finger Protection</h3>
+            <h3>Confirm Order Price</h3>
           </div>
           <button class="modal-close-btn" @click="showFatFingerModal = false">✕</button>
         </div>
@@ -1334,35 +1315,35 @@
           <p class="text-sm text-slate-200 mb-3">
             Your <strong>{{ orderSide.toUpperCase() }} {{ selectedPair }}</strong> limit price of
             <strong class="font-mono text-amber-300">{{ formatCleanPrice(orderPrice) }} {{ quoteSymbol }}</strong>
-            is <strong class="text-rose-400">{{ fatFingerCheck.worsePct }}% worse</strong> than the
-            {{ fatFingerCheck.referenceLabel }}:
+            is <strong class="text-rose-400">{{ fatFingerCheck.worsePct }}% {{ orderSide === 'buy' ? 'above' : 'below' }}</strong> the
+            {{ fatFingerCheck.referenceLabel.toLowerCase() }}:
           </p>
           <div class="summary-box mb-3 text-xs">
             <div v-if="fatFingerCheck.bookMidPrice > 0" class="summary-row flex justify-between">
-              <span class="text-slate-400">Sirius L1 Order Book Mid</span>
-              <span class="font-mono text-emerald-300 font-bold">{{ formatCleanPrice(fatFingerCheck.bookMidPrice) }} {{ quoteSymbol }}</span>
+              <span class="text-slate-400">Order Book Mid</span>
+              <span class="font-mono text-slate-200 font-semibold">{{ formatCleanPrice(fatFingerCheck.bookMidPrice) }} {{ quoteSymbol }}</span>
             </div>
             <div v-if="fatFingerCheck.oracleFairPrice > 0" class="summary-row flex justify-between">
-              <span class="text-slate-400">Oracle Fair Price</span>
-              <span class="font-mono text-sky-300 font-bold">{{ formatCleanPrice(fatFingerCheck.oracleFairPrice) }} {{ quoteSymbol }}</span>
+              <span class="text-slate-400">Index Price</span>
+              <span class="font-mono text-slate-200 font-semibold">{{ formatCleanPrice(fatFingerCheck.oracleFairPrice) }} {{ quoteSymbol }}</span>
             </div>
             <div class="summary-row flex justify-between">
               <span class="text-slate-400">Your Limit Price</span>
-              <span class="font-mono text-amber-300 font-bold">{{ formatCleanPrice(orderPrice) }} {{ quoteSymbol }}</span>
+              <span class="font-mono text-amber-300 font-semibold">{{ formatCleanPrice(orderPrice) }} {{ quoteSymbol }}</span>
             </div>
             <div class="summary-row flex justify-between">
-              <span class="text-slate-400">Deviation</span>
-              <span class="font-mono text-rose-400 font-bold">{{ fatFingerCheck.worsePct }}% worse</span>
+              <span class="text-slate-400">Difference</span>
+              <span class="font-mono text-rose-400 font-semibold">{{ fatFingerCheck.worsePct }}%</span>
             </div>
           </div>
           <p class="text-xs text-slate-400">
-            Double-check your decimals before signing. Proceeding will broadcast this limit order directly to Sirius L1.
+            Double-check your price before confirming.
           </p>
         </div>
         <div class="modal-footer">
-          <button class="btn-cancel" @click="showFatFingerModal = false">Cancel &amp; Edit Price</button>
+          <button class="btn-cancel" @click="showFatFingerModal = false">Edit Price</button>
           <button class="btn-confirm-deposit" style="background: #d97706;" @click="confirmFatFingerAndSubmit">
-            Proceed Anyway
+            Place Order Anyway
           </button>
         </div>
       </div>
@@ -1377,8 +1358,9 @@
         :class="t.type"
       >
         <div class="toast-card-header">
-          <span class="font-bold">
-            {{ t.type === 'success' ? '✅' : t.type === 'error' ? '❌' : t.type === 'trade' ? '⚡' : 'ℹ️' }} {{ t.title }}
+          <span class="font-semibold flex items-center gap-2">
+            <span class="toast-status-dot" :class="t.type"></span>
+            <span>{{ t.title }}</span>
           </span>
           <button class="toast-close" @click="removeToast(t.id)">×</button>
         </div>
@@ -1391,7 +1373,7 @@
             rel="noopener noreferrer"
             class="text-xs text-sky-400 underline hover:text-sky-300 mt-1 block font-mono"
           >
-            View on Sirius Explorer ↗
+            View in Explorer ↗
           </a>
         </div>
       </div>
@@ -1442,9 +1424,9 @@ const isClobEndpointReady = computed(() => Boolean(clobApiBase.value));
 const clobApiUnavailableReason = computed(() => {
   if (clobApiBase.value) return '';
   if (getActiveNetworkId() === 184) {
-    return 'Mainnet Sirius L1 Exchange gateway URL is not configured yet.';
+    return 'Mainnet trading is not enabled yet.';
   }
-  return 'Sirius L1 Exchange gateway endpoint is unavailable for the active network.';
+  return 'The exchange service is currently unavailable.';
 });
 const tradingMode = ref<'l1'>('l1');
 const isNativeL1Mode = computed(() => true);
@@ -1540,6 +1522,7 @@ function pubKeyToHex(val: any): string {
 
 interface OpenOrder {
   id: number | string;
+  pair?: string;
   type: string;
   side: 'Buy' | 'Sell';
   price: number;
@@ -1625,7 +1608,7 @@ const fatFingerCheck = computed(() => {
       severity: 'none' as 'none' | 'warn' | 'block',
       worsePct: 0,
       fairPrice: liveBookMid || oracleFair,
-      referenceLabel: liveBookMid > 0 ? 'Order Book Mid' : 'Fair Price',
+      referenceLabel: liveBookMid > 0 ? 'Order Book Mid' : 'Index Price',
       bookMidPrice: liveBookMid || 0,
       oracleFairPrice: oracleFair || 0,
     };
@@ -1636,12 +1619,9 @@ const fatFingerCheck = computed(() => {
     return orderSide.value === 'buy' ? rawDiffPct : -rawDiffPct;
   };
 
-  // Compare against BOTH the live Sirius L1 Order Book Midpoint and the external BFT Fair Price.
-  // An order is only flagged as a fat-finger typo if it is dangerously worse than BOTH available references
-  // (preventing false alarms when Sirius L1 trades at a spread to PancakeSwap).
   let effectiveWorse = 0;
   let refPrice = oracleFair;
-  let refLabel = 'Fair Price';
+  let refLabel = 'Index Price';
 
   if (liveBookMid > 0 && oracleFair > 0) {
     const worseVsBook = calcWorse(liveBookMid);
@@ -1653,7 +1633,7 @@ const fatFingerCheck = computed(() => {
     } else {
       effectiveWorse = worseVsOracle;
       refPrice = oracleFair;
-      refLabel = 'Fair Price';
+      refLabel = 'Index Price';
     }
   } else if (liveBookMid > 0) {
     effectiveWorse = calcWorse(liveBookMid);
@@ -1662,7 +1642,7 @@ const fatFingerCheck = computed(() => {
   } else {
     effectiveWorse = calcWorse(oracleFair);
     refPrice = oracleFair;
-    refLabel = 'Fair Price';
+    refLabel = 'Index Price';
   }
 
   const rounded = Number(effectiveWorse.toFixed(2));
@@ -1757,7 +1737,9 @@ const isSubmitting = ref<boolean>(false);
 const currentPrice = ref<number>(0.000076);
 const high24h = ref<number>(0.000080);
 const low24h = ref<number>(0.000072);
-const volume24h = ref<number>(1284000);
+const volume24h = ref<number>(0);
+const change24h = ref<number>(0);
+const cancellingAllOrders = ref<boolean>(false);
 const lastTradeSide = ref<'buy' | 'sell'>('buy');
 const isConnected = ref<boolean>(false);
 
@@ -2069,6 +2051,7 @@ function switchPair(pair: 'XPX/USDT' | 'XPX/BNB' | 'BNB/USDT') {
   if (selectedPair.value === pair) return;
   syncGeneration++;
   selectedPair.value = pair;
+  change24h.value = 0;
   bids.value = [];
   asks.value = [];
   trades.value = [];
@@ -2116,14 +2099,14 @@ function switchPair(pair: 'XPX/USDT' | 'XPX/BNB' | 'BNB/USDT') {
   syncFromNode();
 }
 
-function handleApiError(res: Response, data: any, defaultTitle = 'Operation Failed') {
+function handleApiError(res: Response, data: any, defaultTitle = 'Request Failed') {
   if (res.status === 429) {
-    showToast('Rate Limit Exceeded', data?.error || 'Too many requests. Please wait before retrying.', 'warning', 6000);
+    showToast('Too Many Requests', data?.error || 'Please wait a moment before trying again.', 'warning', 6000);
     return;
   }
-  const errMsg = data?.error || 'An unexpected error occurred';
+  const errMsg = data?.error || 'Something went wrong. Please try again.';
   if (errMsg.includes('Circuit Breaker') || errMsg.includes('CIRCUIT BREAKER')) {
-    showToast('Circuit Breaker Engaged', errMsg, 'error', 8000);
+    showToast('Trading Paused', errMsg, 'error', 8000);
     return;
   }
   showToast(defaultTitle, errMsg, 'error', 6000);
@@ -2135,8 +2118,8 @@ async function claimFaucet() {
   if (isClaimingFaucet.value) return;
   if (getActiveNetworkId() === 184 || !isFaucetSupported.value) {
     showToast(
-      'Mainnet Active',
-      'Faucet is permanently disabled on Sirius Mainnet. Real funds must be transferred to your wallet.',
+      'Faucet Unavailable',
+      'Test funds are only available on testnet.',
       'warning',
       5000
     );
@@ -2147,7 +2130,7 @@ async function claimFaucet() {
   if (!pubKey && !targetAddr) {
     showToast(
       'Wallet Required',
-      'Please select or log into your Sirius wallet account before claiming faucet coins.',
+      'Select or connect a wallet before claiming test funds.',
       'warning',
       5000
     );
@@ -2155,14 +2138,14 @@ async function claimFaucet() {
   }
 
   if (!clobApiBase.value) {
-    showToast('Exchange Unavailable', clobApiUnavailableReason.value || 'L1 Exchange Gateway endpoint is not configured for this network.', 'error');
+    showToast('Exchange Unavailable', clobApiUnavailableReason.value || 'The exchange service is currently unavailable.', 'error');
     return;
   }
 
   isClaimingFaucet.value = true;
   showToast(
-    'Requesting Faucet...',
-    'Sending 50 XPX, 100 USDT & 0.1 BNB directly to your Main Wallet on Sirius Testnet 2...',
+    'Requesting Test Funds',
+    'Sending 50 XPX, 100 USDT, and 0.1 BNB to your wallet...',
     'info',
     4000
   );
@@ -2177,8 +2160,8 @@ async function claimFaucet() {
     if (data.ok && data.txHash) {
       await fetchOnChainBalances();
       showToast(
-        'On-Chain Faucet Delivered!',
-        `+${data.amountXpx || 50} XPX, +${data.amountUsdt || 100} USDT & +${data.amountBnb || 0.1} BNB sent to ${data.recipient || targetAddr} on Sirius Testnet 2! Ready to trade once confirmed (~15s).`,
+        'Test Funds Sent',
+        `+${data.amountXpx || 50} XPX, +${data.amountUsdt || 100} USDT, and +${data.amountBnb || 0.1} BNB sent to your wallet. Available in ~15s.`,
         'success',
         7000,
         data.txHash
@@ -2205,8 +2188,8 @@ async function claimFaucet() {
     }
   } catch (err: any) {
     showToast(
-      'Faucet Error',
-      err?.message || 'Network error communicating with the faucet daemon.',
+      'Faucet Unavailable',
+      err?.message || 'Could not reach the faucet service. Please try again.',
       'error',
       6000
     );
@@ -2337,8 +2320,14 @@ function groupOrderBookRows(rows: OrderBookEntry[], side: 'ask' | 'bid'): OrderB
   return list;
 }
 
-const maxAskDepth = computed(() => Math.max(...displayedAsks.value.map(a => a.amount), 1));
-const maxBidDepth = computed(() => Math.max(...displayedBids.value.map(b => b.amount), 1));
+const maxAskDepth = computed(() => {
+  const vals = displayedAsks.value.map(a => Number(a.amount) || 0).filter(v => Number.isFinite(v) && v > 0);
+  return vals.length > 0 ? Math.max(...vals, 1) : 1;
+});
+const maxBidDepth = computed(() => {
+  const vals = displayedBids.value.map(b => Number(b.amount) || 0).filter(v => Number.isFinite(v) && v > 0);
+  return vals.length > 0 ? Math.max(...vals, 1) : 1;
+});
 
 // 14 rows per side; fills the vertical height symmetrically with the right-side order entry panel
 const displayedAsks = computed(() => {
@@ -2365,33 +2354,32 @@ const askRatioPercent = computed(() => {
 
 
 
-// Safe Max Trade Amount Display (Avoids division by zero or NaN)
+// Safe Max Trade Amount Display (Avoids division by zero, NaN, or rounding above available balance)
 const maxOrderAmountDisplay = computed(() => {
   if (orderSide.value === 'buy') {
     const effPrice = effectiveOrderPrice.value;
-    if (!effPrice || effPrice <= 0) return '0';
+    if (!Number.isFinite(effPrice) || effPrice <= 0) return '0';
     const availQuote = isBnbPair.value ? totalAvailableBnb.value : totalAvailableUsdt.value;
+    if (!Number.isFinite(availQuote) || availQuote <= 0) return '0';
     if (isTwoHopPair.value) {
-      return (availQuote / effPrice).toFixed(4);
+      const floored = Math.floor((availQuote / effPrice) * 10000) / 10000;
+      return floored.toFixed(4);
     }
     return Math.floor(availQuote / effPrice).toLocaleString();
   } else {
     if (isTwoHopPair.value) {
-      return totalAvailableBnb.value.toFixed(4);
+      return (Number.isFinite(totalAvailableBnb.value) ? totalAvailableBnb.value : 0).toFixed(4);
     }
-    return totalAvailableXpx.value.toLocaleString();
+    return (Number.isFinite(totalAvailableXpx.value) ? totalAvailableXpx.value : 0).toLocaleString();
   }
 });
 
-// Estimated Fee Display (Always rounded UP to whole integer XPX: e.g. 0.25 -> 1 XPX, 1.60 -> 2 XPX)
+// Estimated Fee Display (Always rounded UP to whole integer XPX)
 const estimatedFeeDisplay = computed(() => {
   if (isGaslessEligible.value) {
-    return `${roundUpWholeXpx(1)} XPX (Gasless Sponsor from trade)`;
+    return `~${roundUpWholeXpx(1)} XPX (covered from trade)`;
   }
-  if (isTwoHopPair.value) {
-    return `${roundUpWholeXpx(0.45)} XPX max (1-Block 2-Hop L1 Gas)`;
-  }
-  return `${roundUpWholeXpx(0.28)} XPX max (0% DEX Protocol Fee)`;
+  return `~${roundUpWholeXpx(isTwoHopPair.value ? 0.45 : 0.28)} XPX network fee`;
 });
 
 // User's own executed fills from trade stream
@@ -2589,18 +2577,18 @@ async function pollPendingL1Txs() {
             anyConfirmed = true;
             const kindLabel =
               tx.kind === 'cancel'
-                ? 'Order Cancel Confirmed'
+                ? 'Order Cancelled'
                 : tx.kind === 'limit'
-                  ? 'Limit Order Confirmed on Sirius L1'
-                  : 'Trade Confirmed on Sirius L1';
-            const blkTag = res.height ? ` in Block #${res.height.toLocaleString()}` : '';
-            showToast(`✅ ${kindLabel}`, `Included${blkTag}.`, 'success', 6000, tx.txHash);
+                  ? 'Limit Order Confirmed'
+                  : 'Trade Confirmed';
+            const blkTag = res.height ? ` (Block #${res.height.toLocaleString()})` : '';
+            showToast(kindLabel, `Confirmed on-chain${blkTag}.`, 'success', 6000, tx.txHash);
           } else if (res.stage === 'failed') {
             tx.stage = 'failed';
             tx.confirmedAtMs = now;
             tx.statusText = res.status || 'Failed';
             tx.overtime = false;
-            showToast('Sirius L1 Transaction Failed', `${res.status || 'Rejected by chain'}`, 'error', 7000, tx.txHash);
+            showToast('Transaction Failed', `${res.status || 'The transaction was rejected.'}`, 'error', 7000, tx.txHash);
           } else {
             tx.stage = res.stage || 'unconfirmed';
             tx.statusText = res.status || 'Unconfirmed';
@@ -2647,29 +2635,28 @@ function getTxRemainingSec(tx: PendingL1Tx): number {
 
 function formatTxCountdown(tx: PendingL1Tx): string {
   if (tx.stage === 'confirmed') {
-    return tx.confirmedHeight ? `Confirmed · #${tx.confirmedHeight.toLocaleString()}` : 'Confirmed';
+    return 'Confirmed';
   }
   if (tx.stage === 'failed') {
-    return `Failed (${tx.statusText})`;
+    return 'Failed';
   }
   const sec = getTxRemainingSec(tx);
-  const prefix = tx.kind === 'cancel' ? 'Cancelling' : 'Unconfirmed';
+  const prefix = tx.kind === 'cancel' ? 'Cancelling' : 'Confirming';
   if (sec > 0 && !tx.overtime) {
     return `${prefix} · ~${sec}s`;
   }
-  return `${prefix} · Finalizing…`;
+  return `${prefix}…`;
 }
 
 function formatTxTooltip(tx: PendingL1Tx): string {
   const shortHash = tx.txHash ? `${tx.txHash.slice(0, 8)}…${tx.txHash.slice(-6)}` : '';
   if (tx.stage === 'confirmed') {
-    return `Confirmed on Sirius L1${tx.confirmedHeight ? ` at Block #${tx.confirmedHeight.toLocaleString()}` : ''} • Tx ${shortHash}`;
+    return `Confirmed${tx.confirmedHeight ? ` in Block #${tx.confirmedHeight.toLocaleString()}` : ''} • ${shortHash}`;
   }
   if (tx.stage === 'failed') {
-    return `Rejected on Sirius L1: ${tx.statusText} • Tx ${shortHash}`;
+    return `Failed: ${tx.statusText} • ${shortHash}`;
   }
-  const blk = tx.targetBlockHeight ? `Est. Block #${tx.targetBlockHeight.toLocaleString()} ` : '';
-  return `${blk}(~${tx.avgBlockTimeSec || 15}s avg Sirius L1 block time) • Tx ${shortHash}`;
+  return `Estimated confirmation ~${tx.avgBlockTimeSec || 15}s • ${shortHash}`;
 }
 
 function shortTxHash(hash?: string | null): string {
@@ -3154,7 +3141,7 @@ async function submitOrder() {
         });
         const gQuote = await gRes.json();
         if (!gQuote.ok || !gQuote.aggregatePayloadToCosign) {
-          showToast('Gasless First-Trade Unavailable', gQuote.error || 'Unable to sponsor gasless trade.', 'warning', 7000);
+          showToast('Gas-Free Trade Unavailable', gQuote.error || 'Could not prepare a gas-free trade right now.', 'warning', 7000);
           return;
         }
         const userCosig = cosignGaslessL1Aggregate(
@@ -3170,9 +3157,8 @@ async function submitOrder() {
           userCosig
         );
         if (subRes.ok) {
-          const latTag = subRes.broadcastLatencyMs ? ` [${subRes.broadcastLatencyMs}ms]` : '';
           const estSec = subRes.chainTiming?.nextBlockInSec;
-          const etaTag = estSec ? ` · Est. ~${estSec}s` : '';
+          const etaTag = estSec ? ` (~${estSec}s)` : '';
           const filledQty = Math.round(Number(gQuote.netReceivedXpxFloat || currentExecAmount || 0));
           if (subRes.hash) {
             registerPendingL1Tx({
@@ -3180,7 +3166,6 @@ async function submitOrder() {
               pair: pairParam,
               kind: 'market',
               side: 'buy',
-              // F-08: Use exact backend summary.averageFillPrice field
               price: Number(gQuote.summary?.averageFillPrice || currentExecPrice),
               amount: filledQty,
               chainTiming: subRes.chainTiming || null,
@@ -3188,16 +3173,16 @@ async function submitOrder() {
             activeTab.value = 'myTrades';
           }
           showToast(
-            '⚡ Gasless 0-XPX Trade Broadcast!',
-            `Buying ~${filledQty.toLocaleString()} net XPX with 0 XPX in wallet (1 XPX gas sponsored)${latTag}${etaTag}.`,
+            'Order Placed',
+            `Buying ~${filledQty.toLocaleString()} XPX (1 XPX fee covered from trade). Confirming${etaTag}.`,
             'success',
-            8000,
+            7000,
             subRes.hash
           );
           orderAmount.value = 0;
           syncFromNode().catch(() => {});
         } else {
-          showToast('Gasless Trade Failed', subRes.error || 'Gasless submit failed', 'error', 7000);
+          showToast('Order Failed', subRes.error || 'Could not submit order.', 'error', 7000);
         }
         return;
       }
@@ -3217,8 +3202,8 @@ async function submitOrder() {
       });
       const quote = await quoteRes.json();
       if (!quote.ok || !quote.txPlan || !Array.isArray(quote.txPlan.transactions) || quote.txPlan.transactions.length === 0) {
-        const msg = quote.error || (Array.isArray(quote.warnings) && quote.warnings[0]) || 'Unable to route Native L1 order.';
-        showToast('Native L1 Order Rejected', msg, 'warning', 7000);
+        const msg = quote.error || (Array.isArray(quote.warnings) && quote.warnings[0]) || 'Could not prepare order.';
+        showToast('Order Rejected', msg, 'warning', 7000);
         return;
       }
 
@@ -3228,11 +3213,9 @@ async function submitOrder() {
         const legsCount = quote.summary?.makerCount || 0;
         const willPost = Boolean(quote.summary?.willPostRemainder);
         const willReplace = Boolean(quote.summary?.willReplaceExisting);
-        const latTag = annRes.broadcastLatencyMs ? ` [${annRes.broadcastLatencyMs}ms]` : '';
         const estSec = annRes.chainTiming?.nextBlockInSec;
         const etaTag = estSec ? ` (~${estSec}s)` : '';
 
-        // F-08: Use exact backend quote.summary fields (sweepBaseFloat / remainderBaseFloat / averageFillPrice)
         const filledBase = Number(quote.summary?.sweepBaseFloat ?? (legsCount > 0 ? currentExecAmount : 0));
         const restingBase = Number(quote.summary?.remainderBaseFloat ?? (willPost ? currentExecAmount : 0));
         const fillPrice = Number(quote.summary?.averageFillPrice || currentExecPrice);
@@ -3265,25 +3248,25 @@ async function submitOrder() {
         const filledQuote = Number(quote.summary?.sweepQuoteFloat || 0);
         const isPartial2Hop = quote.is2Hop && Number(quote.summary?.remainderBaseFloat || 0) > 0;
         const partialNote = isPartial2Hop
-          ? ` (partial fill of ${currentExecAmount} BNB — book depth limit)`
+          ? ` (partial fill of ${currentExecAmount} BNB based on available liquidity)`
           : '';
         const desc = quote.is2Hop
-          ? `2-Hop Atomic Swap (${quote.route}): ${filledBase.toFixed(6)} BNB ↔ $${filledQuote.toFixed(4)} USDT${partialNote} — confirming on Sirius L1${etaTag}${latTag}.`
+          ? `${l1Side === 'BUY' ? 'Buying' : 'Selling'} ${filledBase.toFixed(6)} BNB for $${filledQuote.toFixed(2)} USDT${partialNote}. Confirming${etaTag}.`
           : willReplace
-            ? `Replacing your active L1 ${l1Side} order in 1 single block — confirming${etaTag}${latTag}.`
+            ? `Updating your open ${l1Side.toLowerCase()} order. Confirming${etaTag}.`
             : legsCount > 0 && willPost
-              ? `Swept ${legsCount} L1 maker(s) + posting remaining limit order — confirming${etaTag}${latTag}.`
+              ? `Partially filled; remaining order placed on the book. Confirming${etaTag}.`
               : legsCount > 0
-                ? `Matched ${legsCount} L1 maker(s) — confirming on Sirius L1${etaTag}${latTag}.`
-                : `Resting ${l1Side} limit order broadcast — confirming on Sirius L1${etaTag}${latTag}.`;
-        showToast(quote.is2Hop ? '⚡ 2-Hop Atomic Swap Broadcast' : (willReplace ? 'Atomic L1 Order Replaced' : 'Native L1 Order Broadcast'), desc, 'success', 7000, signedTx.hash);
+                ? `${l1Side === 'BUY' ? 'Buy' : 'Sell'} order matched. Confirming${etaTag}.`
+                : `Limit ${l1Side.toLowerCase()} order placed on the book. Confirming${etaTag}.`;
+        showToast(willReplace ? 'Order Updated' : 'Order Placed', desc, 'success', 6500, signedTx.hash);
         orderAmount.value = 0;
         syncFromNode().catch(() => {});
       } else {
-        showToast('Native L1 Broadcast Failed', annRes.error || 'L1 announce failed', 'error', 7000);
+        showToast('Order Failed', annRes.error || 'Could not submit order.', 'error', 7000);
       }
     } catch (err: any) {
-      showToast('Native L1 Error', err?.message || 'Failed to sign/broadcast Native L1 order', 'error', 7000);
+      showToast('Order Error', err?.message || 'Could not submit order.', 'error', 7000);
     } finally {
       isSubmitting.value = false;
     }
@@ -3301,21 +3284,25 @@ function prefillEditL1Order(order: any) {
     ? (Number(order.amount) || orderAmount.value)
     : Math.max(1, Math.round(Number(order.amount) || Number(orderAmount.value) || 1));
   showToast(
-    'Edit L1 Order (1-Block Atomic Replace)',
-    `Adjust price or size and click ${orderSide.value === 'buy' ? 'Buy' : 'Sell'} to replace this order in 1 single signature & 1 block.`,
+    'Edit Order',
+    `Adjust the price or amount and click ${orderSide.value === 'buy' ? 'Buy' : 'Sell'} to update your open order.`,
     'info',
-    5000
+    4500
   );
 }
 
-async function cancelOrder(id: number | string) {
+async function cancelOrder(
+  id: number | string,
+  explicitPair?: string,
+  options: { silent?: boolean } = {}
+): Promise<boolean> {
   if (!clobApiBase.value) {
-    showToast('Exchange Unavailable', clobApiUnavailableReason.value || 'CLOB Gateway endpoint is not configured for this network.', 'error');
-    return;
+    if (!options.silent) showToast('Exchange Unavailable', clobApiUnavailableReason.value || 'The exchange service is currently unavailable.', 'error');
+    return false;
   }
   if (!activeAccount.value) {
-    showToast('No Active Account', 'Signing refused: Please select or connect an active wallet account before placing orders.', 'error');
-    return;
+    if (!options.silent) showToast('Wallet Required', 'Connect your wallet before cancelling orders.', 'error');
+    return false;
   }
 
   const signer = getSignerAccount();
@@ -3324,18 +3311,21 @@ async function cancelOrder(id: number | string) {
     pendingOrderId.value = id;
     showPasswordModal.value = true;
     passwordError.value = '';
-    return;
+    return false;
   }
 
-  // Native Sirius L1 Exchange Mode: cancel on-chain RemoveExchangeOfferTransaction
   if (isNativeL1Mode.value) {
     const cancelKey = String(id);
-    if (cancellingOrderIds.has(cancelKey)) return;
+    if (cancellingOrderIds.has(cancelKey)) return false;
     cancellingOrderIds.add(cancelKey);
     try {
       const targetOrd = myOpenOrders.value.find((o) => String(o.id) === cancelKey);
-      const sideStr = String(targetOrd?.side || '').toUpperCase() === 'SELL' ? 'SELL' : 'BUY';
-      const pairParam = (selectedPair.value || 'XPX/USDT').toLowerCase().replace('/', '_');
+      if (!targetOrd) {
+        if (!options.silent) showToast('Order Already Closed', 'This order is no longer open.', 'info');
+        return false;
+      }
+      const sideStr = String(targetOrd.side || '').toUpperCase() === 'SELL' ? 'SELL' : 'BUY';
+      const pairParam = (explicitPair || targetOrd.pair || selectedPair.value || 'XPX/USDT').toLowerCase().replace('/', '_');
       const planRes = await fetch(`${clobApiBase.value}/api/l1-exchange/cancel-plan`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -3347,8 +3337,8 @@ async function cancelOrder(id: number | string) {
       });
       const plan = await planRes.json();
       if (!plan.ok || !plan.txPlan) {
-        showToast('L1 Cancel Failed', plan.error || 'Active L1 offer not found', 'warning');
-        return;
+        if (!options.silent) showToast('Cancel Failed', plan.error || 'Active order not found.', 'warning');
+        return false;
       }
       const signedCancel = buildAndSignL1TxPlan(signer, plan.txPlan);
       const annRes = await announceSignedL1Tx(clobApiBase.value, signedCancel, pairParam);
@@ -3359,32 +3349,37 @@ async function cancelOrder(id: number | string) {
           pair: pairParam,
           kind: 'cancel',
           side: sideStr === 'SELL' ? 'sell' : 'buy',
-          price: Number(targetOrd?.price || 0),
-          amount: Number(targetOrd?.amount || 0),
+          price: Number(targetOrd.price || 0),
+          amount: Number(targetOrd.amount || 0),
           chainTiming: annRes.chainTiming || null,
         });
-        showToast('L1 Cancel Broadcast', `RemoveExchangeOffer sent to Sirius L1 (~${estSec}s refund to Main Wallet).`, 'info', 6000, signedCancel.hash);
+        if (!options.silent) {
+          showToast('Cancelling Order', `Funds will return to your wallet in ~${estSec}s.`, 'info', 6000, signedCancel.hash);
+        }
         setTimeout(() => { syncFromNode().catch(() => {}); }, 2500);
+        return true;
       } else {
-        showToast('L1 Cancel Failed', annRes.error || 'Broadcast failed', 'error');
+        if (!options.silent) showToast('Cancel Failed', annRes.error || 'Could not submit cancellation.', 'error');
+        return false;
       }
     } catch (err: any) {
-      showToast('L1 Cancel Failed', err?.message || 'Unable to cancel L1 offer', 'error');
+      if (!options.silent) showToast('Cancel Failed', err?.message || 'Could not cancel order.', 'error');
+      return false;
     } finally {
       cancellingOrderIds.delete(cancelKey);
     }
-    return;
   }
-
+  return false;
 }
 
 async function cancelAllOrders() {
+  if (cancellingAllOrders.value) return;
   if (!clobApiBase.value) {
-    showToast('Exchange Unavailable', clobApiUnavailableReason.value || 'CLOB Gateway endpoint is not configured for this network.', 'error');
+    showToast('Exchange Unavailable', clobApiUnavailableReason.value || 'The exchange service is currently unavailable.', 'error');
     return;
   }
   if (!activeAccount.value) {
-    showToast('No Active Account', 'Signing refused: Please select or connect an active wallet account before placing orders.', 'error');
+    showToast('Wallet Required', 'Connect your wallet before cancelling orders.', 'error');
     return;
   }
 
@@ -3397,12 +3392,35 @@ async function cancelAllOrders() {
   }
 
   if (isNativeL1Mode.value) {
-    for (const ord of [...myOpenOrders.value]) {
-      await cancelOrder(ord.id);
+    const snapshot = [...myOpenOrders.value];
+    if (snapshot.length === 0) return;
+    cancellingAllOrders.value = true;
+    let cancelled = 0;
+    let failed = 0;
+    try {
+      for (const ord of snapshot) {
+        const stillOpen = myOpenOrders.value.some((o) => String(o.id) === String(ord.id));
+        if (!stillOpen) continue;
+        try {
+          const ok = await cancelOrder(ord.id, ord.pair, { silent: true });
+          if (ok) cancelled += 1;
+          else failed += 1;
+        } catch (_) {
+          failed += 1;
+        }
+      }
+      if (cancelled > 0 && failed === 0) {
+        showToast('Cancelling Orders', `Cancelling ${cancelled} open ${cancelled === 1 ? 'order' : 'orders'}. Funds will return shortly.`, 'info', 6000);
+      } else if (cancelled > 0 && failed > 0) {
+        showToast('Partial Cancellation', `Cancelled ${cancelled} of ${cancelled + failed} orders (${failed} failed).`, 'warning', 6500);
+      } else if (failed > 0) {
+        showToast('Cancel Failed', 'Could not cancel open orders. Please try again.', 'error', 6000);
+      }
+    } finally {
+      cancellingAllOrders.value = false;
     }
     return;
   }
-
 }
 
 // Candlestick Chart Engine (TradingView Lightweight Charts v5)
@@ -4042,7 +4060,8 @@ async function syncFromNode() {
         const tk = l1TickerRes.value.data;
         if (tk.high24h) high24h.value = Number(tk.high24h);
         if (tk.low24h) low24h.value = Number(tk.low24h);
-        if (typeof tk.volumeBase24h === 'number') volume24h.value = Math.round(tk.volumeBase24h);
+        if (typeof tk.volumeBase24h === 'number') volume24h.value = isTwoHopPair.value ? Number(tk.volumeBase24h) : Math.round(tk.volumeBase24h);
+        if (typeof tk.change24hPct === 'number' && Number.isFinite(tk.change24hPct)) change24h.value = tk.change24hPct;
       }
       if (l1OffersRes.status === 'fulfilled' && l1OffersRes.value.ok && Array.isArray(l1OffersRes.value.data?.offers)) {
         const rawL1 = l1OffersRes.value.data.offers;
@@ -4050,13 +4069,14 @@ async function syncFromNode() {
         if (openSig !== lastOpenOrdersSig) {
           lastOpenOrdersSig = openSig;
           myOpenOrders.value = rawL1.map((o: any) => ({
-            id: o.catapultType === 0 ? 'L1-BUY' : 'L1-SELL',
-            type: 'L1 Limit',
+            id: o.catapultType === 0 ? 'BUY' : 'SELL',
+            pair: pairParam,
+            type: 'Limit',
             side: o.dexSide === 'SELL' ? 'Sell' : 'Buy',
             price: Number(o.priceQuotePerXpx),
             amount: Number(o.remainingXpxFloat),
             filled: `${o.filledPct || 0}%`,
-            status: `L1 Open (${o.blocksRemaining ?? '?'} blk)`,
+            status: 'Open',
           }));
         }
       }
@@ -4187,23 +4207,20 @@ onUnmounted(() => {
   gap: 7px;
   background: #0d1512;
   border: 1px solid #16241f;
-  color: #7b8e87;
-  padding: 6px 14px;
-  border-radius: 9999px;
+  color: #94a3b8;
+  padding: 6px 12px;
+  border-radius: 7px;
   font-size: 12px;
   font-weight: 600;
   text-decoration: none;
   cursor: pointer;
-  transition: all 0.2s cubic-bezier(0.4, 0, 0.2, 1);
-  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.3);
+  transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease;
 }
 
 .back-wallet-btn:hover {
-  background: #17382a;
+  background: #14221c;
   border-color: rgba(44, 213, 138, 0.35);
-  color: #2cd58a;
-  transform: translateX(-2px);
-  box-shadow: 0 0 10px rgba(44, 213, 138, 0.2);
+  color: #e2e8f0;
 }
 
 .back-icon {
@@ -4248,8 +4265,8 @@ onUnmounted(() => {
   align-items: center;
   background: #0d1512;
   padding: 3px;
-  border-radius: 9999px;
-  gap: 4px;
+  border-radius: 8px;
+  gap: 3px;
   border: 1px solid #16241f;
 }
 
@@ -4257,12 +4274,12 @@ onUnmounted(() => {
   background: transparent;
   border: 1px solid transparent;
   color: #7b8e87;
-  padding: 5px 14px;
-  border-radius: 9999px;
+  padding: 5px 12px;
+  border-radius: 6px;
   font-size: 12px;
-  font-weight: 700;
+  font-weight: 600;
   cursor: pointer;
-  transition: all 0.2s cubic-bezier(0.4, 0, 0.2, 1);
+  transition: background 0.15s ease, color 0.15s ease, border-color 0.15s ease;
 }
 
 .pair-tab-btn:hover {
@@ -4271,10 +4288,9 @@ onUnmounted(() => {
 }
 
 .pair-tab-btn.active {
-  background: #17382a;
+  background: #162b22;
   color: #2cd58a;
   border-color: rgba(44, 213, 138, 0.25);
-  box-shadow: 0 2px 8px rgba(44, 213, 138, 0.15);
 }
 
 .main-price {
@@ -4473,10 +4489,9 @@ onUnmounted(() => {
 }
 
 .mobile-segment-btn.active {
-  background: #17382a;
+  background: #162b22;
   color: #2cd58a;
-  border-color: rgba(44, 213, 138, 0.3);
-  box-shadow: 0 2px 8px rgba(44, 213, 138, 0.15);
+  border-color: rgba(44, 213, 138, 0.28);
 }
 
 .mobile-order-badge {
@@ -5001,10 +5016,10 @@ onUnmounted(() => {
 
 .chart-actions {
   display: flex;
-  gap: 3px;
+  gap: 2px;
   background: #0d1512;
-  padding: 3px;
-  border-radius: 9999px;
+  padding: 2px;
+  border-radius: 7px;
   border: 1px solid #16241f;
 }
 
@@ -5012,12 +5027,12 @@ onUnmounted(() => {
   background: transparent;
   border: 1px solid transparent;
   color: #7b8e87;
-  padding: 3px 10px;
-  border-radius: 9999px;
+  padding: 3px 9px;
+  border-radius: 5px;
   font-size: 11px;
   font-weight: 600;
   cursor: pointer;
-  transition: all 0.15s ease;
+  transition: background 0.15s ease, color 0.15s ease;
 }
 
 .chart-btn:hover {
@@ -5026,10 +5041,9 @@ onUnmounted(() => {
 }
 
 .chart-btn.active {
-  background: #17382a;
+  background: #162b22;
   border-color: rgba(44, 213, 138, 0.25);
   color: #2cd58a;
-  box-shadow: 0 1px 4px rgba(44, 213, 138, 0.15);
 }
 
 /* Compact Bottom Panel */
@@ -5053,8 +5067,8 @@ onUnmounted(() => {
 .tabs {
   display: inline-flex;
   background: #0d1512;
-  padding: 3px;
-  border-radius: 9999px;
+  padding: 2px;
+  border-radius: 7px;
   border: 1px solid #16241f;
   gap: 2px;
 }
@@ -5063,12 +5077,12 @@ onUnmounted(() => {
   background: transparent;
   border: 1px solid transparent;
   color: #7b8e87;
-  padding: 5px 14px;
-  border-radius: 9999px;
+  padding: 5px 12px;
+  border-radius: 5px;
   font-size: 12px;
   font-weight: 600;
   cursor: pointer;
-  transition: all 0.15s ease;
+  transition: background 0.15s ease, color 0.15s ease;
 }
 
 .tab-btn:hover {
@@ -5076,10 +5090,9 @@ onUnmounted(() => {
 }
 
 .tab-btn.active {
-  background: #17382a;
+  background: #162b22;
   color: #2cd58a;
   border-color: rgba(44, 213, 138, 0.25);
-  box-shadow: 0 1px 6px rgba(44, 213, 138, 0.15);
 }
 
 .tab-content {
@@ -5120,42 +5133,44 @@ onUnmounted(() => {
 }
 
 .cancel-btn {
-  background: #271417;
+  background: #221316;
   color: #ea5054;
   border: 1px solid rgba(234, 80, 84, 0.28);
-  padding: 3px 12px;
-  border-radius: 9999px;
+  padding: 3px 10px;
+  border-radius: 6px;
   font-size: 11px;
   font-weight: 600;
   cursor: pointer;
-  transition: all 0.15s ease;
+  transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease;
 }
 
 .cancel-btn:hover {
-  background: #391c21;
+  background: #32191e;
   color: #ff686c;
   border-color: rgba(234, 80, 84, 0.5);
-  box-shadow: 0 2px 8px rgba(234, 80, 84, 0.2);
 }
 
 .cancel-all-btn {
-  background: #271417;
+  background: #221316;
   color: #ea5054;
   border: 1px solid rgba(234, 80, 84, 0.32);
-  padding: 4px 14px;
-  border-radius: 9999px;
+  padding: 4px 12px;
+  border-radius: 6px;
   font-size: 11px;
   font-weight: 600;
   cursor: pointer;
-  transition: all 0.2s ease;
-  letter-spacing: 0.2px;
+  transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease;
 }
 
-.cancel-all-btn:hover {
-  background: #391c21;
+.cancel-all-btn:hover:not(:disabled) {
+  background: #32191e;
   color: #ff686c;
   border-color: rgba(234, 80, 84, 0.55);
-  box-shadow: 0 2px 10px rgba(234, 80, 84, 0.25);
+}
+
+.cancel-all-btn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
 }
 
 /* Center Column: Order Book & Market Trades */
@@ -5385,15 +5400,15 @@ onUnmounted(() => {
   display: grid;
   grid-template-columns: 1fr 1fr;
   background: #0d1512;
-  padding: 4px;
-  border-radius: 9999px;
-  gap: 4px;
+  padding: 3px;
+  border-radius: 8px;
+  gap: 3px;
   border: 1px solid #16241f;
 }
 
 .side-btn {
   padding: 8px 0;
-  border-radius: 9999px;
+  border-radius: 6px;
   border: 1px solid transparent;
   background: transparent;
   color: #7b8e87;
@@ -5401,29 +5416,27 @@ onUnmounted(() => {
   font-size: 13px;
   cursor: pointer;
   text-align: center;
-  transition: all 0.2s cubic-bezier(0.4, 0, 0.2, 1);
+  transition: background 0.15s ease, color 0.15s ease, border-color 0.15s ease;
 }
 
 .side-btn.active-buy {
-  background: #17382a;
+  background: #162f24;
   color: #2cd58a;
-  border-color: rgba(44, 213, 138, 0.25);
-  box-shadow: 0 2px 10px rgba(44, 213, 138, 0.18);
+  border-color: rgba(44, 213, 138, 0.28);
 }
 
 .side-btn.active-sell {
-  background: #381a1f;
+  background: #32181c;
   color: #f2555a;
-  border-color: rgba(242, 85, 90, 0.25);
-  box-shadow: 0 2px 10px rgba(242, 85, 90, 0.18);
+  border-color: rgba(242, 85, 90, 0.28);
 }
 
 .type-toggle {
   display: flex;
   background: #0d1512;
-  border-radius: 9999px;
+  border-radius: 8px;
   padding: 3px;
-  gap: 4px;
+  gap: 3px;
   border: 1px solid #16241f;
 }
 
@@ -5434,18 +5447,17 @@ onUnmounted(() => {
   color: #7b8e87;
   padding: 6px 0;
   font-size: 12px;
-  border-radius: 9999px;
+  border-radius: 6px;
   font-weight: 600;
   cursor: pointer;
   text-align: center;
-  transition: all 0.15s ease;
+  transition: background 0.15s ease, color 0.15s ease;
 }
 
 .type-btn.active {
-  background: #17382a;
+  background: #162b22;
   color: #2cd58a;
   border-color: rgba(44, 213, 138, 0.25);
-  box-shadow: 0 1px 5px rgba(44, 213, 138, 0.15);
 }
 
 .form-group {
@@ -5465,17 +5477,16 @@ onUnmounted(() => {
   align-items: center;
   background: #0d1512;
   border: 1px solid #16241f;
-  border-radius: 12px;
+  border-radius: 8px;
   padding: 0 12px;
   height: 42px;
   min-height: 42px;
   box-sizing: border-box;
-  transition: border-color 0.2s ease, box-shadow 0.2s ease;
+  transition: border-color 0.15s ease;
 }
 
 .input-box:focus-within {
-  border-color: #1eb972;
-  box-shadow: 0 0 10px rgba(30, 185, 114, 0.2);
+  border-color: rgba(44, 213, 138, 0.55);
 }
 
 .form-input {
@@ -5549,20 +5560,19 @@ onUnmounted(() => {
   background: #0e1613;
   border: 1px solid #182620;
   color: #7b8e87;
-  border-radius: 9999px;
+  border-radius: 6px;
   padding: 6px 0;
   font-size: 11px;
   font-weight: 600;
   cursor: pointer;
   text-align: center;
-  transition: all 0.15s ease;
+  transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease;
 }
 
 .pct-btn:hover {
   background: #162820;
   border-color: rgba(44, 213, 138, 0.35);
   color: #2cd58a;
-  box-shadow: 0 1px 6px rgba(44, 213, 138, 0.12);
 }
 
 .summary-box {
@@ -6116,7 +6126,7 @@ onUnmounted(() => {
   align-items: center;
   gap: 5px;
   padding: 2px 8px;
-  border-radius: 9999px;
+  border-radius: 5px;
   font-size: 11px;
   font-weight: 600;
   font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
@@ -6125,20 +6135,20 @@ onUnmounted(() => {
 }
 
 .l1-status-pill.pill-unconfirmed {
-  background: rgba(245, 158, 11, 0.14);
-  border: 1px solid rgba(245, 158, 11, 0.42);
+  background: rgba(245, 158, 11, 0.12);
+  border: 1px solid rgba(245, 158, 11, 0.32);
   color: #fcd34d;
 }
 
 .l1-status-pill.pill-confirmed {
-  background: rgba(16, 185, 129, 0.12);
-  border: 1px solid rgba(16, 185, 129, 0.35);
+  background: rgba(16, 185, 129, 0.1);
+  border: 1px solid rgba(16, 185, 129, 0.25);
   color: #34d399;
 }
 
 .l1-status-pill.pill-failed {
-  background: rgba(244, 63, 94, 0.14);
-  border: 1px solid rgba(244, 63, 94, 0.45);
+  background: rgba(244, 63, 94, 0.12);
+  border: 1px solid rgba(244, 63, 94, 0.35);
   color: #fda4af;
 }
 
@@ -6147,9 +6157,21 @@ onUnmounted(() => {
   height: 6px;
   border-radius: 9999px;
   background: #fbbf24;
-  box-shadow: 0 0 6px rgba(251, 191, 36, 0.8);
-  animation: l1Pulse 1.2s ease-in-out infinite;
+  animation: l1Pulse 1.4s ease-in-out infinite;
 }
+
+.toast-status-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 9999px;
+  display: inline-block;
+  flex-shrink: 0;
+  background: #38bdf8;
+}
+.toast-status-dot.success { background: #34d399; }
+.toast-status-dot.error { background: #f87171; }
+.toast-status-dot.warning { background: #fbbf24; }
+.toast-status-dot.trade { background: #2cd58a; }
 
 @keyframes l1Pulse {
   0%, 100% {
