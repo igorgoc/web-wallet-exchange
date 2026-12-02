@@ -172,18 +172,6 @@
                 @click="activeTab = 'orders'"
               >
                 Open Orders ({{ myOpenOrders.length }})
-                <span
-                  v-if="settlementsNeedingMySignature.length > 0"
-                  class="ml-1.5 px-1.5 py-0.5 rounded-full text-[10px] font-extrabold bg-amber-500 text-slate-950"
-                >
-                  {{ settlementsNeedingMySignature.length }} to sign
-                </span>
-                <span
-                  v-else-if="settlementsWaitingCounterparty.length > 0"
-                  class="ml-1.5 px-1.5 py-0.5 rounded-full text-[10px] font-bold bg-sky-500/25 text-sky-300 border border-sky-400/40"
-                >
-                  {{ settlementsWaitingCounterparty.length }} awaiting 2nd sig
-                </span>
               </button>
               <button 
                 class="tab-btn" 
@@ -210,91 +198,19 @@
                 <thead>
                   <tr>
                     <th>Order ID</th>
-                    <th>Type / Pair</th>
+                    <th>Type</th>
                     <th>Side</th>
                     <th>Price ({{ quoteSymbol }})</th>
-                    <th>Amount (XPX)</th>
-                    <th>Filled / Signature</th>
+                    <th>Amount ({{ baseSymbol }})</th>
+                    <th>Filled</th>
                     <th class="text-right">Action</th>
                   </tr>
                 </thead>
                 <tbody>
-                  <!-- Matched Orders Pending or Recently Signed on Sirius L1 -->
-                  <tr
-                    v-for="s in visibleOrderSettlements"
-                    :key="'settle-' + s.settlementId"
-                    :class="s.needsMySignature ? 'bg-amber-500/10' : (s.waitingForCounterparty ? 'bg-sky-500/5' : 'bg-emerald-500/5')"
-                  >
-                    <td class="font-mono text-slate-200 font-bold">#{{ s.myOrderId || s.orderId }}</td>
-                    <td class="text-xs text-slate-300">{{ s.pair }}</td>
-                    <td :class="s.mySide === 'buy' ? 'text-emerald-400' : 'text-rose-400'" class="font-bold uppercase">
-                      {{ s.mySide }}
-                    </td>
-                    <td class="font-mono">{{ s.myPrice ? formatCleanPrice(parseFloat(s.myPrice)) : '—' }}</td>
-                    <td class="font-mono">{{ s.myAmount }}</td>
-                    <td>
-                      <span
-                        v-if="s.needsMySignature"
-                        class="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-bold bg-amber-500/25 text-amber-300 border border-amber-400/50"
-                      >
-                        ⚠ Needs your signature ({{ s.signedCount }}/{{ s.requiredCount }})<template v-if="s.expiresAtMs"> · {{ formatSettlementCountdown(s.expiresAtMs, countdownNowMs) }}</template>
-                      </span>
-                      <span
-                        v-else-if="s.waitingForCounterparty"
-                        class="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-bold bg-sky-500/20 text-sky-300 border border-sky-400/40"
-                      >
-                        ⏳ Signed by you only ({{ s.signedCount }}/{{ s.requiredCount }}) — waiting for counterparty<template v-if="s.expiresAtMs"> · {{ formatSettlementCountdown(s.expiresAtMs, countdownNowMs) }}</template>
-                      </span>
-                      <span
-                        v-else-if="s.allPartiesSigned && s.status === 'confirmed'"
-                        class="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-bold bg-emerald-500/20 text-emerald-300 border border-emerald-400/40"
-                      >
-                        <template v-if="s.requiredCount === 0">✓ Auto-settled · Confirmed on L1</template>
-                        <template v-else-if="s.requiredCount === 1">✓ Signed ({{ s.signedCount }}/{{ s.requiredCount }}) · Confirmed on L1</template>
-                        <template v-else>✓ Signed by both users ({{ s.signedCount }}/{{ s.requiredCount }}) · Confirmed on L1</template>
-                      </span>
-                      <span
-                        v-else-if="s.allPartiesSigned"
-                        class="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-bold bg-emerald-500/20 text-emerald-300 border border-emerald-400/40"
-                      >
-                        <template v-if="s.requiredCount === 0">⏳ Auto-settling on L1...</template>
-                        <template v-else-if="s.requiredCount === 1">✓ Signed ({{ s.signedCount }}/{{ s.requiredCount }}) · Settling on L1...</template>
-                        <template v-else>✓ Signed by both users ({{ s.signedCount }}/{{ s.requiredCount }}) · Settling on L1...</template>
-                      </span>
-                      <span
-                        v-else
-                        class="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-semibold bg-slate-700/60 text-slate-300"
-                      >
-                        {{ s.status }}
-                      </span>
-                    </td>
-                    <td class="text-right">
-                      <button
-                        v-if="s.needsMySignature"
-                        type="button"
-                        class="px-2.5 py-1 rounded bg-amber-400 hover:bg-amber-300 text-slate-950 font-extrabold text-[11px] cursor-pointer disabled:opacity-60"
-                        :disabled="signingSettlementId === s.settlementId || isSettlingPending"
-                        @click="signSpecificSettlement(s.settlementId)"
-                      >
-                        {{ signingSettlementId === s.settlementId ? 'Signing...' : 'Sign Order' }}
-                      </button>
-                      <a
-                        v-else-if="s.txHash && s.allPartiesSigned"
-                        :href="`${explorerBaseUrl}/${s.txHash}`"
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        class="text-[11px] font-mono text-sky-400 hover:text-sky-300 underline"
-                      >
-                        Explorer ↗
-                      </a>
-                      <span v-else class="text-[11px] text-slate-400">Awaiting</span>
-                    </td>
-                  </tr>
-
-                  <!-- Resting Open Orders on Book -->
+                  <!-- Resting Native L1 Open Orders -->
                   <tr v-for="order in myOpenOrders" :key="order.id">
                     <td class="font-mono text-slate-400">#{{ order.id }}</td>
-                    <td>{{ order.type || 'Limit' }}</td>
+                    <td>{{ order.type || 'L1 Limit' }}</td>
                     <td :class="order.side === 'Buy' ? 'text-emerald-400' : 'text-rose-400'" class="font-bold">
                       {{ order.side }}
                     </td>
@@ -303,7 +219,6 @@
                     <td class="font-mono">{{ order.filled || '0%' }}</td>
                     <td class="text-right">
                       <button
-                        v-if="isNativeL1Mode"
                         type="button"
                         class="cancel-btn mr-1.5"
                         style="border-color: rgba(56, 189, 248, 0.45); color: #38bdf8;"
@@ -315,7 +230,7 @@
                       <button class="cancel-btn" @click="cancelOrder(order.id)">Cancel</button>
                     </td>
                   </tr>
-                  <tr v-if="myOpenOrders.length === 0 && visibleOrderSettlements.length === 0">
+                  <tr v-if="myOpenOrders.length === 0">
                     <td colspan="7" class="empty-state">No open orders</td>
                   </tr>
                 </tbody>
@@ -1033,53 +948,22 @@
           <div class="flex justify-between items-center px-3 py-2 border-b border-[#14221c]">
             <span class="text-xs font-bold text-slate-200">
               Open Orders ({{ myOpenOrders.length }})
-              <span
-                v-if="settlementsNeedingMySignature.length > 0"
-                class="ml-1 px-1.5 py-0.5 rounded-full text-[10px] font-extrabold bg-amber-400 text-slate-950"
-              >
-                {{ settlementsNeedingMySignature.length }} to sign
-              </span>
             </span>
             <button type="button" class="text-xs text-emerald-400 hover:underline" @click="mobileTradeTab = 'orders'; activeTab = 'orders'">
-              View All ({{ myOpenOrders.length + visibleOrderSettlements.length }}) →
+              View All ({{ myOpenOrders.length }}) →
             </button>
-          </div>
-          <div v-if="visibleOrderSettlements.length > 0" class="divide-y divide-slate-800/40">
-            <div v-for="s in visibleOrderSettlements.slice(0, 2)" :key="'m-mini-' + s.settlementId" class="px-3 py-2 flex justify-between items-center gap-2 text-xs">
-              <div class="min-w-0">
-                <span class="font-mono font-bold text-slate-200">#{{ s.myOrderId || s.orderId }}</span>
-                <span :class="s.mySide === 'buy' ? 'text-emerald-400 font-bold' : 'text-rose-400 font-bold'" class="ml-1 uppercase">{{ s.mySide }}</span>
-                <span class="ml-1 text-slate-200 font-mono">{{ s.myAmount }} XPX</span>
-                <div class="text-[10px] mt-0.5" :class="s.needsMySignature ? 'text-amber-300 font-bold' : (s.allPartiesSigned ? 'text-emerald-300 font-bold' : 'text-sky-300')">
-                  <template v-if="s.needsMySignature">⚠ Needs your signature ({{ s.signedCount }}/{{ s.requiredCount }})</template>
-                  <template v-else-if="s.waitingForCounterparty">⏳ Signed by you only ({{ s.signedCount }}/{{ s.requiredCount }}) — waiting counterparty</template>
-                  <template v-else-if="s.allPartiesSigned && s.requiredCount === 0">{{ s.status === 'confirmed' ? '✓ Auto-settled · Confirmed on L1' : '⏳ Auto-settling on L1...' }}</template>
-                  <template v-else-if="s.allPartiesSigned && s.requiredCount === 1">✓ Signed ({{ s.signedCount }}/{{ s.requiredCount }})</template>
-                  <template v-else-if="s.allPartiesSigned">✓ Signed by both users ({{ s.signedCount }}/{{ s.requiredCount }})</template>
-                </div>
-              </div>
-              <button
-                v-if="s.needsMySignature"
-                type="button"
-                class="px-2.5 py-1 rounded bg-amber-400 text-slate-950 font-extrabold text-[10px] flex-shrink-0"
-                :disabled="signingSettlementId === s.settlementId"
-                @click="signSpecificSettlement(s.settlementId)"
-              >
-                Sign
-              </button>
-            </div>
           </div>
           <div v-if="myOpenOrders.length > 0" class="divide-y divide-slate-800/40">
             <div v-for="order in myOpenOrders.slice(0, 2)" :key="order.id" class="px-3 py-2 flex justify-between items-center text-xs">
               <div>
                 <span :class="order.side === 'Buy' ? 'text-emerald-400 font-bold' : 'text-rose-400 font-bold'">{{ order.side }}</span>
-                <span class="ml-1 text-slate-200 font-mono">{{ order.amount.toLocaleString() }} XPX</span>
+                <span class="ml-1 text-slate-200 font-mono">{{ order.amount.toLocaleString() }} {{ baseSymbol }}</span>
                 <span class="text-slate-400 ml-1 font-mono">@ {{ formatCleanPrice(order.price) }}</span>
               </div>
               <button type="button" class="cancel-btn text-[10px] py-1 px-3" @click="cancelOrder(order.id)">Cancel</button>
             </div>
           </div>
-          <div v-if="myOpenOrders.length === 0 && visibleOrderSettlements.length === 0" class="text-center py-3 text-xs text-slate-500">
+          <div v-if="myOpenOrders.length === 0" class="text-center py-3 text-xs text-slate-500">
             No open orders
           </div>
         </div>
@@ -1177,74 +1061,11 @@
           <div class="tab-content">
             <!-- Open Orders Cards -->
             <div v-if="activeTab === 'orders'" class="table-container">
-              <div v-if="myOpenOrders.length === 0 && visibleOrderSettlements.length === 0" class="empty-state py-12">
+              <div v-if="myOpenOrders.length === 0" class="empty-state py-12">
                 <p class="text-slate-400">No open orders</p>
               </div>
               <div v-else class="mobile-order-cards">
-                <!-- Matched Settlement Signature Cards -->
-                <div
-                  v-for="s in visibleOrderSettlements"
-                  :key="'m-settle-' + s.settlementId"
-                  class="mobile-order-card"
-                  :class="s.needsMySignature ? 'border-amber-400/60' : (s.allPartiesSigned ? 'border-emerald-400/40' : 'border-sky-400/40')"
-                >
-                  <div class="mobile-order-card-header">
-                    <span :class="s.mySide === 'buy' ? 'text-emerald-400' : 'text-rose-400'" class="font-bold text-sm uppercase">
-                      {{ s.mySide }} {{ s.pair }}
-                    </span>
-                    <span class="text-slate-300 text-xs font-mono font-bold">#{{ s.myOrderId || s.orderId }}</span>
-                  </div>
-                  <div class="mobile-order-card-body">
-                    <div class="mobile-order-field">
-                      <span class="field-lbl">Price</span>
-                      <span class="field-val font-mono">{{ s.myPrice ? formatCleanPrice(parseFloat(s.myPrice)) : '—' }}</span>
-                    </div>
-                    <div class="mobile-order-field">
-                      <span class="field-lbl">Amount</span>
-                      <span class="field-val font-mono">{{ s.myAmount }} XPX</span>
-                    </div>
-                  </div>
-                  <div class="mt-2 text-xs font-bold">
-                    <span v-if="s.needsMySignature" class="text-amber-300">
-                      ⚠ Needs your signature ({{ s.signedCount }}/{{ s.requiredCount }})<template v-if="s.expiresAtMs"> · {{ formatSettlementCountdown(s.expiresAtMs, countdownNowMs) }}</template>
-                    </span>
-                    <span v-else-if="s.waitingForCounterparty" class="text-sky-300">
-                      ⏳ Signed by you only ({{ s.signedCount }}/{{ s.requiredCount }}) — waiting for counterparty<template v-if="s.expiresAtMs"> · {{ formatSettlementCountdown(s.expiresAtMs, countdownNowMs) }}</template>
-                    </span>
-                    <span v-else-if="s.allPartiesSigned && s.status === 'confirmed'" class="text-emerald-300">
-                      <template v-if="s.requiredCount === 0">✓ Auto-settled · Confirmed on L1</template>
-                      <template v-else-if="s.requiredCount === 1">✓ Signed ({{ s.signedCount }}/{{ s.requiredCount }}) · Confirmed on L1</template>
-                      <template v-else>✓ Signed by both users ({{ s.signedCount }}/{{ s.requiredCount }}) · Confirmed on L1</template>
-                    </span>
-                    <span v-else-if="s.allPartiesSigned" class="text-emerald-300">
-                      <template v-if="s.requiredCount === 0">⏳ Auto-settling on L1...</template>
-                      <template v-else-if="s.requiredCount === 1">✓ Signed ({{ s.signedCount }}/{{ s.requiredCount }}) · Settling on L1...</template>
-                      <template v-else>✓ Signed by both users ({{ s.signedCount }}/{{ s.requiredCount }}) · Settling on L1...</template>
-                    </span>
-                  </div>
-                  <div v-if="s.needsMySignature || (s.txHash && s.allPartiesSigned)" class="mobile-order-card-footer mt-2">
-                    <button
-                      v-if="s.needsMySignature"
-                      type="button"
-                      class="w-full py-2 rounded-lg bg-amber-400 text-slate-950 font-extrabold text-xs"
-                      :disabled="signingSettlementId === s.settlementId || isSettlingPending"
-                      @click="signSpecificSettlement(s.settlementId)"
-                    >
-                      {{ signingSettlementId === s.settlementId ? 'Signing...' : 'Sign Order Now' }}
-                    </button>
-                    <a
-                      v-else-if="s.txHash"
-                      :href="`${explorerBaseUrl}/${s.txHash}`"
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      class="text-xs font-mono text-sky-400 underline"
-                    >
-                      View on Sirius Explorer ↗
-                    </a>
-                  </div>
-                </div>
-
-                <!-- Resting Open Orders Cards -->
+                <!-- Resting Native L1 Open Orders Cards -->
                 <div v-for="order in myOpenOrders" :key="order.id" class="mobile-order-card">
                   <div class="mobile-order-card-header">
                     <span :class="order.side === 'Buy' ? 'text-emerald-400' : 'text-rose-400'" class="font-bold text-sm">
@@ -1387,175 +1208,6 @@
       </div>
     </div>
 
-    <!-- Native Co-Signed Smart Trading Account Setup Modal (Solution 2 Model A) -->
-    <TradingAccountSetupModal
-      :visible="showTradingSetupModal"
-      :activeAccount="activeAccount"
-      :validatorCluster="validatorClusterInfo"
-      :clobApiBase="clobApiBase"
-      :networkType="getActiveNetworkId()"
-      :generationHash="getActiveGenerationHash()"
-      :sessionKey="sessionTradingPrivateKey"
-      @close="showTradingSetupModal = false"
-      @activated="onTradingAccountActivated"
-    />
-
-    <!-- Top-Up Modal: Unified Multi-Mosaic L1 Transfer from Personal Wallet to 2-of-2 Smart Trading Account -->
-    <div v-if="showTopUpModal" class="modal-overlay" @click.self="showTopUpModal = false">
-      <div class="modal-card">
-        <div class="modal-header">
-          <div class="modal-title">
-            <span class="modal-icon">📥</span>
-            <div>
-              <h3>Top Up Trading Account</h3>
-              <p class="modal-subtitle">Send one or more coins in a single L1 transaction (~15–30s confirmation)</p>
-            </div>
-          </div>
-          <button class="modal-close-btn" @click="showTopUpModal = false">✕</button>
-        </div>
-        <div class="modal-body">
-          <div class="multi-asset-list mb-3">
-            <div v-for="asset in CLOB_ASSETS" :key="asset" class="multi-asset-row">
-              <div class="multi-asset-meta">
-                <span class="asset-tag">{{ asset }}</span>
-                <span class="asset-avail">Wallet: {{ formatClobAsset(asset, getPersonalWalletBalance(asset)) }}</span>
-              </div>
-              <div class="multi-asset-controls">
-                <div class="input-box multi-input-box">
-                  <input
-                    type="number"
-                    v-model="topUpAmounts[asset]"
-                    step="any"
-                    min="0"
-                    placeholder="0.00"
-                    class="form-input font-mono"
-                  />
-                  <span class="unit">{{ asset }}</span>
-                </div>
-                <button type="button" class="row-quick-btn" @click="setTopUpPct(asset, 50)">50%</button>
-                <button type="button" class="row-quick-btn" @click="setTopUpPct(asset, 100)">Max</button>
-              </div>
-            </div>
-          </div>
-
-          <div class="summary-box mb-3 font-mono text-xs">
-            <div class="summary-row">
-              <span class="text-slate-400">Transferring</span>
-              <span class="text-emerald-400 font-semibold">{{ topUpSummaryText || 'Enter amount(s) above' }}</span>
-            </div>
-            <div class="summary-row">
-              <span class="text-slate-400">From → To</span>
-              <span class="text-slate-300">{{ activeAccount ? shortAddress(activeAccount.address) : '—' }} → {{ shortAddress(tradingAccountAddress) }}</span>
-            </div>
-            <div class="summary-row">
-              <span class="text-slate-400">Confirmation</span>
-              <span class="text-sky-400">Single Sirius L1 tx (~15–30s)</span>
-            </div>
-          </div>
-          <p v-if="topUpError" class="text-xs text-rose-400 font-medium mb-2">{{ topUpError }}</p>
-        </div>
-        <div class="modal-footer">
-          <button class="btn-cancel" @click="showTopUpModal = false">Cancel</button>
-          <button class="btn-confirm-deposit" :disabled="isToppingUp || !isTopUpValid" @click="executeTopUp">
-            {{ isToppingUp ? 'Broadcasting...' : 'Top Up Selected Coins' }}
-          </button>
-        </div>
-      </div>
-    </div>
-
-    <!-- Withdrawal Modal: Unified Multi-Mosaic Co-Signed Withdrawal to Personal Wallet -->
-    <div v-if="showWithdrawModal" class="modal-overlay" @click.self="showWithdrawModal = false">
-      <div class="modal-card">
-        <div class="modal-header">
-          <div class="modal-title">
-            <span class="modal-icon">💸</span>
-            <div>
-              <h3>{{ hasSmartTradingAccount ? 'Withdraw to Personal Wallet' : 'Withdraw to Sirius Wallet' }}</h3>
-              <p class="modal-subtitle">
-                {{ hasSmartTradingAccount
-                  ? 'Withdraw XPX, USDT, and BNB together in one Sirius L1 transaction (~15–30s)'
-                  : 'Transfer available funds from CLOB Vault to your Sirius account' }}
-              </p>
-            </div>
-          </div>
-          <button class="modal-close-btn" @click="showWithdrawModal = false">✕</button>
-        </div>
-
-        <div class="modal-body">
-          <div class="multi-asset-list mb-3">
-            <div v-for="asset in CLOB_ASSETS" :key="asset" class="multi-asset-row">
-              <div class="multi-asset-meta">
-                <span class="asset-tag">{{ asset }}</span>
-                <span class="asset-avail">Avail: {{ formatClobAsset(asset, getTradingAvailableBalance(asset)) }}</span>
-              </div>
-              <div class="multi-asset-controls">
-                <div class="input-box multi-input-box">
-                  <input
-                    type="number"
-                    v-model="withdrawAmounts[asset]"
-                    step="any"
-                    min="0"
-                    placeholder="0.00"
-                    class="form-input font-mono"
-                  />
-                  <span class="unit">{{ asset }}</span>
-                </div>
-                <button type="button" class="row-quick-btn" @click="setWithdrawAssetPct(asset, 50)">50%</button>
-                <button type="button" class="row-quick-btn" @click="setWithdrawAssetPct(asset, 100)">Max</button>
-              </div>
-            </div>
-          </div>
-
-          <div v-if="hasSmartTradingAccount && pendingSettlementNotice" class="pending-settle-banner mb-3">
-            <div class="text-xs text-amber-300 leading-relaxed">
-              ⏳ <strong>{{ pendingSettlementNotice }}</strong>
-              <span class="block text-slate-300 mt-0.5">Pending trade gains cannot be withdrawn until confirmed on Sirius L1 (~15s).</span>
-            </div>
-            <button
-              v-if="(tradingAccountInfo?.pendingSettlementsCount || 0) > 0"
-              type="button"
-              class="settle-now-btn"
-              :disabled="isSettlingPending"
-              @click="settlePendingTradesNow"
-            >
-              {{ isSettlingPending ? 'Settling...' : 'Co-Sign & Settle' }}
-            </button>
-          </div>
-
-          <div class="summary-box mb-3 font-mono text-xs">
-            <div class="summary-row">
-              <span class="text-slate-400">Net You Will Receive</span>
-              <span class="text-emerald-400 font-bold">{{ withdrawSummaryText || 'Enter amount(s) above' }}</span>
-            </div>
-            <div class="summary-row">
-              <span class="text-slate-400">Exchange Fee</span>
-              <span class="text-amber-400 font-semibold">
-                {{ hasSmartTradingAccount ? '0 (L1 gas only)' : '1 XPX / 1 USDT / 0.001 BNB per asset' }}
-              </span>
-            </div>
-            <div class="summary-row">
-              <span class="text-slate-400">Recipient Account</span>
-              <span class="text-slate-300">{{ activeAccount ? shortAddress(activeAccount.address) : '—' }}</span>
-            </div>
-          </div>
-
-          <p v-if="withdrawError" class="text-xs text-rose-400 font-medium mb-2">{{ withdrawError }}</p>
-        </div>
-
-        <div class="modal-footer">
-          <button class="btn-cancel" @click="showWithdrawModal = false">Cancel</button>
-          <button 
-            class="btn-confirm-withdraw" 
-            :disabled="isWithdrawing || !isWithdrawValid" 
-            @click="executeWithdraw"
-          >
-            <span v-if="isWithdrawing">Processing Withdrawal...</span>
-            <span v-else>Withdraw Selected Coins</span>
-          </button>
-        </div>
-      </div>
-    </div>
-
     <!-- Toast Notifications Container -->
     <div class="toast-container" v-if="toasts.length > 0">
       <div 
@@ -1594,29 +1246,13 @@ import { walletState } from '@/state/walletState';
 import { networkState } from '@/state/networkState';
 import {
   Account,
-  Address,
-  AggregateTransaction,
-  CosignatureTransaction,
-  Deadline,
-  DerivationScheme,
-  KeyPair,
-  Mosaic,
-  MosaicId,
   Password,
-  PlainMessage,
-  PublicAccount,
-  TransactionMapping,
-  TransactionType,
-  TransferTransaction,
-  UInt64,
 } from 'tsjs-xpx-chain-sdk';
 import { WalletUtils } from '@/util/walletUtils';
 import { WalletStateUtils } from '@/state/utils/walletStateUtils';
-import TradingAccountSetupModal from '../components/TradingAccountSetupModal.vue';
 import {
   getClobApiBase,
   getClobWsBase,
-  formatSettlementCountdown,
 } from '../clobConfig';
 import {
   buildAndSignL1TxPlan,
@@ -1650,10 +1286,6 @@ const route = useRoute();
 const tradeTimestampMap = new Map<string, string>();
 let pollTimer: any = null;
 let pollTickCount = 0;
-let activationPollTimer: any = null;
-let topUpPollTimer: any = null;
-let countdownTimer: any = null;
-const countdownNowMs = ref<number>(Date.now());
 let syncInFlight = false;
 let syncGeneration = 0;
 let lastDepthSig = '';
@@ -1972,37 +1604,22 @@ try {
   ['clob_sim_xpx', 'clob_sim_usdt', 'clob_sim_bnb', 'clob_locked_xpx', 'clob_locked_usdt', 'clob_locked_bnb'].forEach(k => localStorage.removeItem(k));
 } catch (_) {}
 
-// CLOB DEX Collateral Balances (Strictly isolated per account address)
-const userXpxBalance = ref<number>(0);
-const userUsdtBalance = ref<number>(0);
-const userBnbBalance = ref<number>(0);
-const lockedXpxEscrow = ref<number>(0);
-const lockedUsdtEscrow = ref<number>(0);
-const lockedBnbEscrow = ref<number>(0);
-
-// Live On-chain Account Token Balances
+// Live On-chain Main Wallet Balances (100% Non-Custodial Native L1 DEX)
 const onChainXpx = ref<number>(0);
 const onChainUsdt = ref<number>(0);
 const onChainBnb = ref<number>(0);
 const isOnChainFetched = ref<boolean>(false);
-const isClobBalanceLoaded = ref<boolean>(false);
-const hasCachedClobBalance = ref<boolean>(false);
-const tradingAccountInfo = ref<any>(null);
-const isTradingAccountStatusLoaded = ref<boolean>(false);
 
 const totalAvailableXpx = computed(() => {
-  const base = isNativeL1Mode.value ? onChainXpx.value : userXpxBalance.value;
-  return Math.max(0, parseFloat((base - 0.2).toFixed(6))); // Reserve 0.2 XPX for L1 network gas
+  return Math.max(0, parseFloat((onChainXpx.value - 0.2).toFixed(6))); // Reserve 0.2 XPX for L1 network gas
 });
 
 const totalAvailableUsdt = computed(() => {
-  const base = isNativeL1Mode.value ? onChainUsdt.value : userUsdtBalance.value;
-  return parseFloat(base.toFixed(2));
+  return parseFloat(onChainUsdt.value.toFixed(2));
 });
 
 const totalAvailableBnb = computed(() => {
-  const base = isNativeL1Mode.value ? onChainBnb.value : userBnbBalance.value;
-  return parseFloat(base.toFixed(6));
+  return parseFloat(onChainBnb.value.toFixed(6));
 });
 
 // Pillar 3: Gasless "0-XPX" First-Trade Eligibility (User holds < 0.25 XPX and is Buying XPX with USDT/BNB)
@@ -2123,28 +1740,7 @@ watch(
   () => [activeAccount.value?.publicKey, activeAccount.value?.address],
   ([newKey, newAddr], prev) => {
     if (newKey || newAddr) {
-      const rawAddr = (newAddr || '').replace(/[- ]/g, '').toUpperCase();
-      const existingOwnerAddr = normalizeAddrStr(tradingAccountInfo.value?.tradingAccount?.ownerAddress);
-      const keepExistingTradingInfo = Boolean(existingOwnerAddr && existingOwnerAddr === rawAddr);
-      isClobBalanceLoaded.value = false;
-      hasCachedClobBalance.value = localStorage.getItem(`clob_bal_${rawAddr}_xpx`) !== null;
-      if (!keepExistingTradingInfo) {
-        const cachedTradingInfo = readCachedTradingAccountInfo(rawAddr);
-        if (cachedTradingInfo) {
-          tradingAccountInfo.value = cachedTradingInfo;
-          isTradingAccountStatusLoaded.value = true;
-        } else {
-          tradingAccountInfo.value = null;
-          isTradingAccountStatusLoaded.value = false;
-        }
-      }
-      // Immediately reset and isolate balances to the new account, preventing cross-wallet leaks
-      userXpxBalance.value = parseFloat(localStorage.getItem(`clob_bal_${rawAddr}_xpx`) || '0');
-      userUsdtBalance.value = parseFloat(localStorage.getItem(`clob_bal_${rawAddr}_usdt`) || '0.00');
-      userBnbBalance.value = parseFloat(localStorage.getItem(`clob_bal_${rawAddr}_bnb`) || '0.00');
-      lockedXpxEscrow.value = parseFloat(localStorage.getItem(`clob_bal_${rawAddr}_locked_xpx`) || '0');
-      lockedUsdtEscrow.value = parseFloat(localStorage.getItem(`clob_bal_${rawAddr}_locked_usdt`) || '0.00');
-      lockedBnbEscrow.value = parseFloat(localStorage.getItem(`clob_bal_${rawAddr}_locked_bnb`) || '0.00');
+      isOnChainFetched.value = false;
       if (activeAccount.value?.balance !== undefined && Number((activeAccount.value as any).balance) > 0) {
         onChainXpx.value = Number((activeAccount.value as any).balance);
       } else {
@@ -2155,28 +1751,12 @@ watch(
       // Avoid duplicate initial fetches during setup() — onMounted() executes initial syncFromNode() cleanly
       if (prev !== undefined) {
         fetchOnChainBalances();
-        fetchTradingAccountStatus();
         syncFromNode();
       }
     }
   },
   { immediate: true }
 );
-
-function getAccountStorageKey(suffix: string): string {
-  const rawAddr = (activeAccount.value?.address || '').replace(/[- ]/g, '').toUpperCase();
-  return rawAddr ? `clob_bal_${rawAddr}_${suffix}` : `clob_bal_guest_${suffix}`;
-}
-
-function saveBalances() {
-  if (!activeAccount.value) return;
-  localStorage.setItem(getAccountStorageKey('xpx'), userXpxBalance.value.toString());
-  localStorage.setItem(getAccountStorageKey('usdt'), userUsdtBalance.value.toFixed(2));
-  localStorage.setItem(getAccountStorageKey('bnb'), userBnbBalance.value.toFixed(6));
-  localStorage.setItem(getAccountStorageKey('locked_xpx'), lockedXpxEscrow.value.toString());
-  localStorage.setItem(getAccountStorageKey('locked_usdt'), lockedUsdtEscrow.value.toFixed(2));
-  localStorage.setItem(getAccountStorageKey('locked_bnb'), lockedBnbEscrow.value.toFixed(6));
-}
 
 function switchPair(pair: 'XPX/USDT' | 'XPX/BNB' | 'BNB/USDT') {
   if (selectedPair.value === pair) return;
@@ -2222,24 +1802,6 @@ function switchPair(pair: 'XPX/USDT' | 'XPX/BNB' | 'BNB/USDT') {
   }
   renderChart();
   syncFromNode();
-}
-
-function applyBalances(b: any) {
-  if (!b) return;
-  isClobBalanceLoaded.value = true;
-  const toToken = (val: any) => {
-    if (val === undefined || val === null) return 0;
-    const n = Number(val);
-    if (!Number.isFinite(n)) return 0;
-    return n / 1000000;
-  };
-  userXpxBalance.value = toToken(b.xpx);
-  userUsdtBalance.value = toToken(b.usdt);
-  if (b.bnb !== undefined) userBnbBalance.value = toToken(b.bnb);
-  lockedXpxEscrow.value = toToken(b.lockedXpx);
-  lockedUsdtEscrow.value = toToken(b.lockedUsdt);
-  if (b.lockedBnb !== undefined) lockedBnbEscrow.value = toToken(b.lockedBnb);
-  saveBalances();
 }
 
 function handleApiError(res: Response, data: any, defaultTitle = 'Operation Failed') {
@@ -2300,13 +1862,10 @@ async function claimFaucet() {
     });
     const data = await res.json();
     if (data.ok && data.txHash) {
-      await Promise.allSettled([fetchOnChainBalances(), fetchTradingAccountStatus()]);
-      const destLabel = data.deliveredToTradingAccount || hasSmartTradingAccount.value
-        ? `your Trading Account (${data.recipient || targetAddr})`
-        : `${data.recipient || targetAddr}`;
+      await fetchOnChainBalances();
       showToast(
         'On-Chain Faucet Delivered!',
-        `+${data.amountXpx || 50} XPX, +${data.amountUsdt || 100} USDT & +${data.amountBnb || 0.1} BNB sent to ${destLabel} on Sirius Testnet 2! Ready to trade once confirmed (~15s).`,
+        `+${data.amountXpx || 50} XPX, +${data.amountUsdt || 100} USDT & +${data.amountBnb || 0.1} BNB sent to ${data.recipient || targetAddr} on Sirius Testnet 2! Ready to trade once confirmed (~15s).`,
         'success',
         7000,
         data.txHash
@@ -2316,7 +1875,7 @@ async function claimFaucet() {
       const faucetPoller = setInterval(async () => {
         pollCount++;
         try {
-          await Promise.allSettled([fetchOnChainBalances(), fetchTradingAccountStatus()]);
+          await fetchOnChainBalances();
           if (pollCount >= 10) {
             clearInterval(faucetPoller);
           }
@@ -2736,27 +2295,6 @@ function unlockTradingSession() {
     } else if (pendingAction.value === 'cancelAll') {
       pendingAction.value = null;
       cancelAllOrders();
-    } else if (pendingAction.value === 'withdraw') {
-      pendingAction.value = null;
-      executeWithdraw();
-    } else if (pendingAction.value === 'topup') {
-      pendingAction.value = null;
-      executeTopUp();
-    } else if (pendingAction.value === 'settlePending') {
-      pendingAction.value = null;
-      settlePendingTradesNow();
-    } else if (pendingAction.value === 'signOneSettlement') {
-      const targetId = pendingSignSettlementId.value;
-      pendingAction.value = null;
-      pendingSignSettlementId.value = null;
-      if (targetId) {
-        signSpecificSettlement(targetId);
-      } else {
-        settlePendingTradesNow();
-      }
-    }
-    if (hasSmartTradingAccount.value) {
-      cosignAllPendingSettlements().catch(() => {});
     }
   } catch (err: any) {
     passwordError.value = 'Incorrect wallet password. Please verify your password.';
@@ -2764,1208 +2302,11 @@ function unlockTradingSession() {
   }
 }
 
-// === Solution 2 (Model A): Native Co-Signed Smart Trading Account State & Operations ===
-type ClobAsset = 'XPX' | 'USDT' | 'BNB';
-const CLOB_ASSETS: ClobAsset[] = ['XPX', 'USDT', 'BNB'];
-
-const validatorClusterInfo = ref<any>(null);
-const showTradingSetupModal = ref<boolean>(false);
-const showTopUpModal = ref<boolean>(false);
-const topUpAmounts = ref<Record<ClobAsset, string>>({ XPX: '', USDT: '', BNB: '' });
-const isToppingUp = ref<boolean>(false);
-const topUpError = ref<string>('');
-const cosigningSettlementIds = new Set<string>();
-const cosignedSettlementIds = new Set<string>();
-const shownSettlementToastIds = new Set<string>();
-const recentSignedOrders = new Map<string, { pair: string; side: 'buy' | 'sell'; price: string; amount: string }>();
-// Cumulative outflow tracker per signed order fingerprint (blocks partial-fill split over-spend attacks)
-const cumulativeOrderOutflows = new Map<string, { outXpx: bigint; outQuote: bigint; settlementIds: Set<string> }>();
-
-interface SettlementSignatureSummary {
-  settlementId: string;
-  orderId: string;
-  myOrderId: string;
-  role: string;
-  pair: string;
-  quoteSymbol: string;
-  mySide: string;
-  myPrice: string;
-  myAmount: string;
-  status: string;
-  txHash?: string | null;
-  requiredCount: number;
-  signedCount: number;
-  signedByMe: boolean;
-  needsMySignature: boolean;
-  waitingForCounterparty: boolean;
-  allPartiesSigned: boolean;
-  createdAt: number;
-  updatedAt: number;
-  expiresAtMs?: number;
-}
-
-const pendingSettlements = ref<any[]>([]);
-const recentSettlements = ref<SettlementSignatureSummary[]>([]);
-const signingSettlementId = ref<string | null>(null);
-const pendingSignSettlementId = ref<string | null>(null);
-const lastSeenSettlementStates = new Map<string, { signedCount: number; status: string; allPartiesSigned: boolean }>();
-
-function buildFallbackSummary(s: any, viewerPubKey: string): SettlementSignatureSummary {
-  const viewerLower = String(viewerPubKey || '').toLowerCase();
-  const viewerUpper = viewerLower.toUpperCase();
-  const reqList: string[] = Array.from(
-    new Set((Array.isArray(s.requiredCosigners) ? s.requiredCosigners : []).map((p: any) => String(p || '').toUpperCase()).filter(Boolean))
-  );
-  const signedSet = new Set(
-    (Array.isArray(s.collectedCosigs) ? s.collectedCosigs : []).map((c: any) => String(c?.signer || '').toUpperCase()).filter(Boolean)
-  );
-  const requiredCount = reqList.length;
-  const isDoneOrReady = s.status === 'ready' || s.status === 'broadcast' || s.status === 'confirmed';
-  const signedCount = isDoneOrReady ? requiredCount : reqList.filter((p) => signedSet.has(p)).length;
-  const signedByMe = isDoneOrReady || signedSet.has(viewerUpper);
-  const isRequired = reqList.includes(viewerUpper);
-  const needsMySignature = s.status === 'pending_cosign' && isRequired && !signedByMe;
-  const allPartiesSigned = isDoneOrReady || (requiredCount > 0 && signedCount >= requiredCount);
-  const waitingForCounterparty = s.status === 'pending_cosign' && signedByMe && !allPartiesSigned;
-  const pMap = s.orderContext?.participantContexts;
-  const myCtx = pMap ? (pMap[viewerLower] || pMap[viewerUpper] || null) : null;
-  const baseCtx = s.orderContext || {};
-  const pair = String(myCtx?.pair || baseCtx.pair || 'XPX/USDT');
-  const quoteSymbol = pair.includes('/') ? pair.split('/')[1] : 'USDT';
-  const mySide = String(myCtx?.side || baseCtx.side || 'buy').toLowerCase();
-  return {
-    settlementId: String(s.settlementId || ''),
-    orderId: String(s.orderId || ''),
-    myOrderId: String(myCtx?.orderId || s.orderId || ''),
-    role: String(s.ownerPublicKey || '').toLowerCase() === viewerLower ? 'taker' : 'maker',
-    pair,
-    quoteSymbol,
-    mySide,
-    myPrice: String(myCtx?.price || baseCtx.price || ''),
-    myAmount: String(myCtx?.amount || baseCtx.amount || ''),
-    status: String(s.status || 'pending_cosign'),
-    txHash: s.txHash || null,
-    requiredCount,
-    signedCount,
-    signedByMe,
-    needsMySignature,
-    waitingForCounterparty,
-    allPartiesSigned,
-    createdAt: Number(s.createdAt || Date.now()),
-    updatedAt: Number(s.updatedAt || Date.now()),
-  };
-}
-
-const settlementsNeedingMySignature = computed(() =>
-  recentSettlements.value.filter((s) => s.needsMySignature && s.status === 'pending_cosign')
-);
-
-const settlementsWaitingCounterparty = computed(() =>
-  recentSettlements.value.filter((s) => s.waitingForCounterparty && s.status === 'pending_cosign')
-);
-
-const visibleOrderSettlements = computed(() => {
-  const recentCutoff = Date.now() - 30 * 60 * 1000; // Keep recently completed 2/2 settlements visible for 30 min
-  const filtered = recentSettlements.value.filter((s) => {
-    if (s.status === 'pending_cosign' || s.status === 'ready' || s.status === 'broadcast') return true;
-    if (s.status === 'confirmed' && (s.updatedAt || 0) >= recentCutoff) return true;
-    return false;
-  });
-  return filtered
-    .sort((a, b) => {
-      if (a.needsMySignature !== b.needsMySignature) return a.needsMySignature ? -1 : 1;
-      if (a.waitingForCounterparty !== b.waitingForCounterparty) return a.waitingForCounterparty ? -1 : 1;
-      return (b.updatedAt || 0) - (a.updatedAt || 0);
-    })
-    .slice(0, 10);
-});
-
-const hasActivePendingSettlements = computed(() =>
-  recentSettlements.value.some((s) => s.status === 'pending_cosign' || s.status === 'ready' || s.status === 'broadcast')
-);
-
-async function fetchMySettlements(options: { autoCosign?: boolean } = {}) {
-  const pubKey = activeAccount.value?.publicKey;
-  if (!pubKey || !clobApiBase.value) {
-    pendingSettlements.value = [];
-    recentSettlements.value = [];
-    return;
-  }
-  try {
-    const resSettle = await fetch(
-      `${clobApiBase.value}/api/clob/trading-account/pending-settlements?ownerPublicKey=${pubKey}`
-    );
-    if (!resSettle.ok) return;
-    const sData = await resSettle.json();
-    if (!sData || !sData.ok) return;
-
-    const activeList = Array.isArray(sData.settlements) ? sData.settlements : [];
-    pendingSettlements.value = activeList;
-
-    const summaries: SettlementSignatureSummary[] = Array.isArray(sData.recentSettlements)
-      ? sData.recentSettlements
-      : activeList.map((s: any) => s.signatureSummary || buildFallbackSummary(s, pubKey));
-
-    // Detect live counterparty signature & L1 confirmation transitions for User2 (and User1)
-    let shouldRefreshBalances = false;
-    for (const curr of summaries) {
-      const prev = lastSeenSettlementStates.get(curr.settlementId);
-      if (prev) {
-        if (!prev.allPartiesSigned && curr.allPartiesSigned) {
-          shouldRefreshBalances = true;
-          showToast(
-            `Order #${curr.myOrderId || curr.orderId} Signed by Both Users!`,
-            `Counterparty signed! Both users have signed (${curr.signedCount}/${curr.requiredCount}). Atomic settlement is now broadcasting to Sirius L1.`,
-            'success',
-            7000,
-            curr.txHash || undefined
-          );
-        } else if (prev.status !== 'confirmed' && curr.status === 'confirmed') {
-          shouldRefreshBalances = true;
-          showToast(
-            `Order #${curr.myOrderId || curr.orderId} Confirmed on Sirius L1!`,
-            `Both users signed (${curr.signedCount}/${curr.requiredCount}) and atomic swap settled on-chain.`,
-            'trade',
-            6000,
-            curr.txHash || undefined
-          );
-        }
-      }
-      lastSeenSettlementStates.set(curr.settlementId, {
-        signedCount: curr.signedCount,
-        status: curr.status,
-        allPartiesSigned: curr.allPartiesSigned,
-      });
-    }
-
-    recentSettlements.value = summaries;
-
-    if (shouldRefreshBalances && hasSmartTradingAccount.value) {
-      fetchTradingAccountStatus().catch(() => {});
-    }
-
-    // Auto-cosign seamlessly if user's trading session is already unlocked in this tab
-    if (options.autoCosign && hasSmartTradingAccount.value && sessionTradingPrivateKey.value) {
-      const myPubUpper = String(pubKey).toUpperCase();
-      for (const s of activeList) {
-        const sKey = getSettlementSignKey(s);
-        const alreadySignedByMe =
-          cosignedSettlementIds.has(sKey) ||
-          (Array.isArray(s.collectedCosigs) &&
-            s.collectedCosigs.some((c: any) => String(c?.signer || '').toUpperCase() === myPubUpper));
-        if (s.status === 'pending_cosign' && !alreadySignedByMe) {
-          cosignVerifiedSettlement(s)
-            .then(() => fetchMySettlements({ autoCosign: false }))
-            .catch(() => {});
-        }
-      }
-    }
-  } catch (_) {}
-}
-
-async function signSpecificSettlement(settlementId: string) {
-  if (signingSettlementId.value || isSettlingPending.value) return;
-  const signer = getSignerAccount();
-  if (!signer) {
-    pendingAction.value = 'signOneSettlement';
-    pendingSignSettlementId.value = settlementId;
-    showPasswordModal.value = true;
-    passwordError.value = '';
-    return;
-  }
-  signingSettlementId.value = settlementId;
-  try {
-    let target = pendingSettlements.value.find((s: any) => s.settlementId === settlementId);
-    if (!target) {
-      await fetchMySettlements({ autoCosign: false });
-      target = pendingSettlements.value.find((s: any) => s.settlementId === settlementId);
-    }
-    if (!target) {
-      showToast('Already Updated', 'This settlement has already been signed or completed.', 'info', 4000);
-      await fetchMySettlements({ autoCosign: false });
-      return;
-    }
-    const result = await cosignVerifiedSettlement(target);
-    await fetchMySettlements({ autoCosign: false });
-    await fetchTradingAccountStatus();
-    if (!result.ok && result.error) {
-      showToast('Signature Failed', result.error, 'error', 7000);
-    }
-  } catch (err: any) {
-    showToast('Signature Error', err?.message || 'Failed to sign order settlement', 'error', 6000);
-  } finally {
-    signingSettlementId.value = null;
-  }
-}
-
-function focusOpenOrdersAndSign() {
-  activeTab.value = 'orders';
-  mobileTradeTab.value = 'orders';
-  if (settlementsNeedingMySignature.value.length === 1) {
-    signSpecificSettlement(settlementsNeedingMySignature.value[0].settlementId);
-  } else {
-    settlePendingTradesNow();
-  }
-}
-
-function hexToUint8(hex: string): Uint8Array {
-  const clean = hex.replace(/^0x/i, '');
-  const out = new Uint8Array(clean.length / 2);
-  for (let i = 0; i < out.length; i++) {
-    out[i] = parseInt(clean.slice(i * 2, i * 2 + 2), 16);
-  }
-  return out;
-}
-
-function parseDecBigInt(valStr: string | number, decimals: number): bigint {
-  const clean = String(valStr ?? '0').trim();
-  const [intPart, fracPart = ''] = clean.split('.');
-  const padded = (fracPart + '0'.repeat(decimals)).slice(0, decimals);
-  return BigInt((intPart.replace(/[^0-9]/g, '') || '0') + padded);
-}
-
-const hasSmartTradingAccount = computed(() => {
-  return Boolean(tradingAccountInfo.value?.hasTradingAccount && tradingAccountInfo.value?.status === 'active');
-});
-
-const isTradingAccountPending = computed(() => {
-  return Boolean(tradingAccountInfo.value?.hasTradingAccount && tradingAccountInfo.value?.status === 'pending');
-});
-
-const tradingAccountAddress = computed(() => {
-  return tradingAccountInfo.value?.tradingAccount?.tradingAddress || '';
-});
-
-const tradingAccountPublicKey = computed(() => {
-  return tradingAccountInfo.value?.tradingAccount?.tradingPublicKey || '';
-});
-
-const personalWalletXpx = computed(() => onChainXpx.value || 0);
-const personalWalletUsdt = computed(() => onChainUsdt.value || 0);
-const personalWalletBnb = computed(() => onChainBnb.value || 0);
-
-function getActiveGenerationHash(): string {
-  if (validatorClusterInfo.value?.generationHash) return validatorClusterInfo.value.generationHash;
-  return getActiveNetworkId() === 184
-    ? '10540AD3A1BF46B1A05D8B1CF0252BC9FB2E0B53CFD748262B0CE341CEAFEB6B'
-    : '56D112C98F7A7E34D1AEDC4BD01BC06CA2276DD546A93E36690B785E82439CA9';
-}
-
-function getMosaicHexForAsset(asset: 'XPX' | 'USDT' | 'BNB'): string {
-  const isMainnet = getActiveNetworkId() === 184;
-  if (asset === 'XPX') return isMainnet ? '402B2F579FAEBC59' : '13BFC518E40549D7';
-  if (asset === 'USDT') return isMainnet ? '7525381A171D1E44' : '4430AEFEF7E15D0C';
-  return isMainnet ? '1E5C5FADEC7B34DD' : '3CC1D3CE7447B6F9';
-}
-
-function getActiveSiriusNodeEndpoint(): string {
-  let nodeEndpoint = networkState.selectedAPIEndpoint || (getActiveNetworkId() === 184 ? 'https://betelgeuse.xpxsirius.io' : 'https://api-2.testnet2.xpxsirius.io');
-  if (getActiveNetworkId() === 184 && (!networkState.selectedAPIEndpoint || networkState.selectedAPIEndpoint.includes('testnet'))) {
-    nodeEndpoint = 'https://betelgeuse.xpxsirius.io';
-  }
-  if (!nodeEndpoint.startsWith('http://') && !nodeEndpoint.startsWith('https://')) {
-    const proto = typeof window !== 'undefined' && window.location.protocol === 'https:' ? 'https' : 'http';
-    nodeEndpoint = `${proto}://${nodeEndpoint}`;
-  }
-  nodeEndpoint = nodeEndpoint.replace(/\/+$/, '');
-  if (nodeEndpoint.startsWith('https://') && nodeEndpoint.endsWith(':3000')) {
-    nodeEndpoint = nodeEndpoint.replace(':3000', '');
-  }
-  return nodeEndpoint;
-}
-
-function getTradingAccountCacheKey(rawAddr: string): string {
-  const clean = normalizeAddrStr(rawAddr);
-  return clean ? `clob_trading_info_${getActiveNetworkId()}_${clean}` : '';
-}
-
-function readCachedTradingAccountInfo(rawAddr: string): any | null {
-  try {
-    const key = getTradingAccountCacheKey(rawAddr);
-    if (!key) return null;
-    const raw = localStorage.getItem(key);
-    if (!raw) return null;
-    const parsed = JSON.parse(raw);
-    if (parsed && typeof parsed === 'object' && typeof parsed.hasTradingAccount === 'boolean') {
-      return parsed;
-    }
-  } catch (_) {}
-  return null;
-}
-
-function writeCachedTradingAccountInfo(rawAddr: string, data: any) {
-  try {
-    const key = getTradingAccountCacheKey(rawAddr);
-    if (!key || !data) return;
-    const minimal = {
-      ok: true,
-      hasTradingAccount: Boolean(data.hasTradingAccount),
-      status: data.status || 'none',
-      tradingAccount: data.tradingAccount
-        ? {
-            ownerAddress: data.tradingAccount.ownerAddress || '',
-            ownerPublicKey: data.tradingAccount.ownerPublicKey || '',
-            tradingAddress: data.tradingAccount.tradingAddress || '',
-            tradingPublicKey: data.tradingAccount.tradingPublicKey || '',
-          }
-        : null,
-      pendingSettlementsCount: Number(data.pendingSettlementsCount || 0),
-    };
-    localStorage.setItem(key, JSON.stringify(minimal));
-  } catch (_) {}
-}
-
-async function fetchTradingAccountStatus() {
-  const queryAcc = activeAccount.value || selectedWalletAccount.value;
-  if (!queryAcc?.publicKey && !queryAcc?.address) return;
-  if (!clobApiBase.value) return;
-  try {
-    const qParam = queryAcc.publicKey
-      ? `ownerPublicKey=${queryAcc.publicKey}`
-      : `ownerAddress=${queryAcc.address}`;
-    const res = await fetch(`${clobApiBase.value}/api/clob/trading-account/status?${qParam}`);
-    if (res.ok) {
-      const data = await res.json();
-      if (data.ok) {
-        tradingAccountInfo.value = data;
-        if (queryAcc.address) {
-          writeCachedTradingAccountInfo(queryAcc.address, data);
-        }
-        if (data.validatorCluster) {
-          validatorClusterInfo.value = data.validatorCluster;
-        }
-        const tAcc = data.tradingAccount;
-        if (tAcc?.ownerAddress) {
-          writeCachedTradingAccountInfo(tAcc.ownerAddress, data);
-        }
-        if (tAcc?.tradingAddress) {
-          writeCachedTradingAccountInfo(tAcc.tradingAddress, data);
-        }
-        if (tAcc?.ownerAddress || tAcc?.ownerPublicKey) {
-          const sel: any = selectedWalletAccount.value;
-          if (sel && normalizeAddrStr(sel.address) === normalizeAddrStr(tAcc.tradingAddress)) {
-            discoveredOwnerAddress.value = tAcc.ownerAddress || '';
-            discoveredOwnerPublicKey.value = tAcc.ownerPublicKey || '';
-            if (!sel.linkedMainAddress && tAcc.ownerAddress) {
-              sel.linkedMainAddress = tAcc.ownerAddress;
-              sel.isTradingAccount = true;
-            }
-          }
-        }
-      }
-    }
-  } catch (_) {
-  } finally {
-    isTradingAccountStatusLoaded.value = true;
-  }
-}
-
-function openTradingSetupModal() {
-  fetchTradingAccountStatus().catch(() => {});
-  showTradingSetupModal.value = true;
-}
-
-function onTradingAccountActivated(res: any) {
-  if (res?.ownerPrivateKey && !sessionTradingPrivateKey.value) {
-    setTradingSessionKey(res.ownerPrivateKey);
-  }
-  showTradingSetupModal.value = false;
-  if (res?.confirmed) {
-    fetchTradingAccountStatus().then(() => syncFromNode());
-    showToast(
-      'Smart Trading Account Active!',
-      'Your 2-of-2 Smart Trading Account is confirmed on Sirius L1.',
-      'success',
-      5000,
-      res.txHash
-    );
-    return;
-  }
-  showToast(
-    'Confirming on Sirius L1 (~15–30s)...',
-    `Activation broadcast (${String(res.txHash || '').slice(0, 12)}...). Waiting for Sirius L1 block confirmation (~15–30s).`,
-    'info',
-    7000,
-    res.txHash
-  );
-  fetchTradingAccountStatus();
-  if (activationPollTimer) clearInterval(activationPollTimer);
-  let polls = 0;
-  activationPollTimer = setInterval(async () => {
-    polls++;
-    try {
-      await fetchTradingAccountStatus();
-    } catch (_) {}
-    if (hasSmartTradingAccount.value || polls >= 16) {
-      if (activationPollTimer) {
-        clearInterval(activationPollTimer);
-        activationPollTimer = null;
-      }
-      if (hasSmartTradingAccount.value) {
-        showToast('Smart Trading Account Active!', 'Your Smart Trading Account is confirmed on Sirius L1!', 'success', 5000);
-        syncFromNode();
-      }
-    }
-  }, 2500);
-}
-
-function formatClobAsset(asset: ClobAsset, val: number): string {
-  return (Number(val) || 0).toFixed(asset === 'BNB' ? 4 : 2);
-}
-
-function getPersonalWalletBalance(asset: ClobAsset): number {
-  if (asset === 'XPX') return personalWalletXpx.value;
-  if (asset === 'USDT') return personalWalletUsdt.value;
-  return personalWalletBnb.value;
-}
-
-const isSettlingPending = ref<boolean>(false);
-
-function getTradingAvailableBalance(asset: ClobAsset): number {
-  const w = tradingAccountInfo.value?.balances?.withdrawable;
-  if (hasSmartTradingAccount.value && w) {
-    const key = asset.toLowerCase();
-    if (w[key] !== undefined && w[key] !== null) {
-      const atomic = Number(w[key]);
-      if (Number.isFinite(atomic)) return atomic / 1_000_000;
-    }
-  }
-  if (asset === 'XPX') return userXpxBalance.value;
-  if (asset === 'USDT') return userUsdtBalance.value;
-  return userBnbBalance.value;
-}
-
-const pendingSettlementNotice = computed(() => {
-  const b = tradingAccountInfo.value?.balances;
-  if (!hasSmartTradingAccount.value || !b) return '';
-  const parts: string[] = [];
-  for (const asset of CLOB_ASSETS) {
-    const k = asset.toLowerCase();
-    const tradeable = Number(b.tradeable?.[k] || 0) / 1_000_000;
-    const withdrawable = Number(b.withdrawable?.[k] || 0) / 1_000_000;
-    const diff = tradeable - withdrawable;
-    if (diff > 0.000001) {
-      parts.push(`+${formatClobAsset(asset, diff)} ${asset}`);
-    }
-  }
-  const cnt = Number(tradingAccountInfo.value?.pendingSettlementsCount || 0);
-  if (parts.length > 0) {
-    return `${parts.join(', ')} awaiting L1 trade settlement (${formatClobAsset('XPX', getTradingAvailableBalance('XPX'))} XPX withdrawable now).`;
-  }
-  if (cnt > 0) {
-    return `${cnt} trade settlement(s) awaiting L1 co-signature / block confirmation.`;
-  }
-  return '';
-});
-
-async function cosignAllPendingSettlements(): Promise<{ signedCount: number; errors: string[] }> {
-  if (!hasSmartTradingAccount.value || !activeAccount.value?.publicKey) {
-    return { signedCount: 0, errors: [] };
-  }
-  if (!clobApiBase.value) return { signedCount: 0, errors: ['CLOB Gateway endpoint is not configured for this network.'] };
-  const signer = getSignerAccount();
-  if (!signer) return { signedCount: 0, errors: ['Wallet unlock required to cosign settlement.'] };
-  let signedCount = 0;
-  const errors: string[] = [];
-  const resSettle = await fetch(
-    `${clobApiBase.value}/api/clob/trading-account/pending-settlements?ownerPublicKey=${activeAccount.value.publicKey}`
-  );
-  if (resSettle.ok) {
-    const sData = await resSettle.json();
-    if (sData.ok && Array.isArray(sData.settlements)) {
-      for (const s of sData.settlements) {
-        if (s.status === 'pending_cosign') {
-          const result = await cosignVerifiedSettlement(s);
-          if (result.ok) signedCount++;
-          else if (result.error) errors.push(result.error);
-        }
-      }
-    }
-  }
-  return { signedCount, errors };
-}
-
-async function settlePendingTradesNow() {
-  if (isSettlingPending.value) return;
-  const signer = getSignerAccount();
-  if (!signer) {
-    pendingAction.value = 'settlePending';
-    showPasswordModal.value = true;
-    passwordError.value = '';
-    return;
-  }
-  isSettlingPending.value = true;
-  withdrawError.value = '';
-  try {
-    const { signedCount, errors } = await cosignAllPendingSettlements();
-    await fetchTradingAccountStatus();
-    await syncFromNode();
-    if (errors.length > 0 && signedCount === 0) {
-      withdrawError.value = errors[0];
-      showToast('Settlement Failed', errors[0], 'error', 7000);
-    } else if (signedCount > 0) {
-      showToast('Settlement Co-Signed!', 'Broadcast to Sirius L1. Withdrawable balance updates once confirmed (~15s).', 'success', 6000);
-    } else {
-      showToast('Settlement Status Refreshed', 'Waiting for Sirius L1 block confirmation (~15s).', 'info', 4500);
-    }
-  } catch (err: any) {
-    withdrawError.value = err?.message || 'Failed to settle pending trades';
-    showToast('Settlement Error', withdrawError.value, 'error', 6000);
-  } finally {
-    isSettlingPending.value = false;
-  }
-}
-
-function parseAssetAmounts(amountsMap: Record<ClobAsset, string>): Array<{ asset: ClobAsset; amount: number }> {
-  const entries: Array<{ asset: ClobAsset; amount: number }> = [];
-  for (const asset of CLOB_ASSETS) {
-    const val = parseFloat(amountsMap[asset]);
-    if (Number.isFinite(val) && val > 0) {
-      entries.push({ asset, amount: val });
-    }
-  }
-  return entries;
-}
-
-function buildSortedMosaics(entries: Array<{ asset: ClobAsset; amount: number }>): Mosaic[] {
-  return entries
-    .map((e) => {
-      const hex = getMosaicHexForAsset(e.asset);
-      const atomicAmt = BigInt(Math.round(e.amount * 1_000_000));
-      return {
-        idBigInt: BigInt('0x' + hex),
-        mosaic: new Mosaic(new MosaicId(hex), UInt64.fromHex(atomicAmt.toString(16).padStart(16, '0'))),
-      };
-    })
-    .sort((a, b) => (a.idBigInt < b.idBigInt ? -1 : a.idBigInt > b.idBigInt ? 1 : 0))
-    .map((item) => item.mosaic);
-}
-
-const topUpSelectedEntries = computed(() => parseAssetAmounts(topUpAmounts.value));
-
-const topUpSummaryText = computed(() =>
-  topUpSelectedEntries.value.map((e) => `${formatClobAsset(e.asset, e.amount)} ${e.asset}`).join(' + ')
-);
-
-const isTopUpValid = computed(() => {
-  if (topUpSelectedEntries.value.length === 0) return false;
-  return topUpSelectedEntries.value.every((e) => e.amount <= getPersonalWalletBalance(e.asset));
-});
-
-function setTopUpPct(asset: ClobAsset, pct: number) {
-  let avail = getPersonalWalletBalance(asset);
-  if (asset === 'XPX' && pct === 100 && avail > 0.2) {
-    avail = Math.max(0, avail - 0.2); // Reserve XPX for L1 network fee
-  }
-  const val = (avail * pct) / 100;
-  topUpAmounts.value[asset] = val > 0 ? formatClobAsset(asset, val) : '';
-}
-
-function openTopUpModal() {
-  topUpError.value = '';
-  topUpAmounts.value = { XPX: '', USDT: '', BNB: '' };
-  showTopUpModal.value = true;
-}
-
-async function executeTopUp() {
-  if (isToppingUp.value) return;
-  if (!hasSmartTradingAccount.value || !tradingAccountAddress.value) {
-    topUpError.value = 'Smart Trading Account is not active yet.';
-    return;
-  }
-  if (normalizeAddrStr(activeAccount.value?.address) === normalizeAddrStr(tradingAccountAddress.value)) {
-    const ownerAddr = tradingAccountInfo.value?.tradingAccount?.ownerAddress || 'your main account';
-    topUpError.value = `To top up this Smart Trading Account, make sure linked main account (${ownerAddr}) is in your wallet.`;
-    return;
-  }
-  const entries = parseAssetAmounts(topUpAmounts.value);
-  if (entries.length === 0) {
-    topUpError.value = 'Enter an amount for at least one coin.';
-    return;
-  }
-  for (const e of entries) {
-    const avail = getPersonalWalletBalance(e.asset);
-    if (e.amount > avail) {
-      topUpError.value = `Requested ${e.amount} ${e.asset} exceeds wallet balance (${formatClobAsset(e.asset, avail)} ${e.asset}).`;
-      return;
-    }
-  }
-  const signer = getSignerAccount();
-  if (!signer) {
-    pendingAction.value = 'topup';
-    showPasswordModal.value = true;
-    passwordError.value = '';
-    return;
-  }
-
-  isToppingUp.value = true;
-  topUpError.value = '';
-  try {
-    const netId = getActiveNetworkId();
-    const genHash = getActiveGenerationHash();
-    const mosaics = buildSortedMosaics(entries);
-    const summaryLabel = entries.map((e) => `${e.amount} ${e.asset}`).join(' + ');
-
-    const tx = TransferTransaction.create(
-      Deadline.create(),
-      Address.createFromRawAddress(tradingAccountAddress.value),
-      mosaics,
-      PlainMessage.create('SiriusCLOB: Trading Account Top-Up'),
-      netId,
-      UInt64.fromUint(200000)
-    );
-    const signedTx = signer.preV2Sign(tx, genHash);
-    const endpoint = getActiveSiriusNodeEndpoint();
-    const res = await fetch(`${endpoint}/transactions`, {
-      method: 'PUT',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ payload: signedTx.payload }),
-    });
-    if (!res.ok) {
-      const errTxt = await res.text();
-      throw new Error(`Sirius node rejected transfer: ${errTxt}`);
-    }
-    showToast(
-      'Top-Up Broadcast!',
-      `Sent ${summaryLabel} in one L1 transaction to your Trading Account. Confirming in ~15–30s.`,
-      'success',
-      6000,
-      signedTx.hash
-    );
-    showTopUpModal.value = false;
-    topUpAmounts.value = { XPX: '', USDT: '', BNB: '' };
-    if (topUpPollTimer) clearInterval(topUpPollTimer);
-    let polls = 0;
-    topUpPollTimer = setInterval(async () => {
-      polls++;
-      try {
-        await fetchTradingAccountStatus();
-        await syncFromNode();
-      } catch (_) {}
-      if (polls >= 12 && topUpPollTimer) {
-        clearInterval(topUpPollTimer);
-        topUpPollTimer = null;
-      }
-    }, 2500);
-  } catch (err: any) {
-    topUpError.value = err?.message || 'Top-up transfer failed';
-    showToast('Top-Up Failed', topUpError.value, 'error');
-  } finally {
-    isToppingUp.value = false;
-  }
-}
-
-function getSettlementSignKey(settlement: any): string {
-  return `${settlement?.settlementId || ''}:${settlement?.txHash || ''}`;
-}
-
-async function cosignVerifiedSettlement(
-  settlement: any,
-  options: { silentToast?: boolean; _retriedRebuild?: boolean } = {}
-): Promise<{ ok: boolean; txHash?: string; status?: string; approvedCount?: number; error?: string }> {
-  if (!settlement || !settlement.settlementId || !settlement.aggregatePayload) return { ok: false };
-  const signKey = getSettlementSignKey(settlement);
-  if (cosigningSettlementIds.has(signKey) || cosignedSettlementIds.has(signKey)) {
-    return { ok: false };
-  }
-  const signer = getSignerAccount();
-  if (!signer) return { ok: false };
-  const signerPubUpper = String(signer.publicKey || '').toUpperCase();
-  if (
-    Array.isArray(settlement.collectedCosigs) &&
-    settlement.collectedCosigs.some((c: any) => String(c?.signer || '').toUpperCase() === signerPubUpper)
-  ) {
-    cosignedSettlementIds.add(signKey);
-    return { ok: false };
-  }
-
-  cosigningSettlementIds.add(signKey);
-  try {
-    // Independently inspect aggregate payload locally before cosigning:
-    // Ensure ONLY TransferTransactions exist, and outflows strictly match signed order fills
-    const decoded: any = TransactionMapping.createFromPayload(settlement.aggregatePayload);
-    if (decoded.type !== TransactionType.AGGREGATE_COMPLETE_V1 && decoded.type !== 16705) {
-      return { ok: false, error: 'Invalid settlement transaction type' };
-    }
-    const decodedNetType = decoded.networkType !== undefined ? decoded.networkType : decoded.version?.networkType;
-    if (decodedNetType !== getActiveNetworkId()) {
-      return { ok: false, error: `Security block: Settlement network mismatch (expected ${getActiveNetworkId()}, got ${decodedNetType})` };
-    }
-    const innerTxns = decoded.innerTransactions || [];
-    if (!Array.isArray(innerTxns) || innerTxns.length === 0 || innerTxns.length > 64) {
-      return { ok: false, error: `Security block: Invalid inner transaction count (${innerTxns.length}) in settlement aggregate` };
-    }
-    const ownerPubUpper = String(signer.publicKey || '').toUpperCase();
-    const ownerPubLower = ownerPubUpper.toLowerCase();
-    const tradingPubUpper = String(tradingAccountPublicKey.value || settlement.tradingPublicKey || '').toUpperCase();
-    const tradingAddrUpper = normalizeAddrStr(tradingAccountAddress.value);
-    if (!tradingPubUpper) {
-      return { ok: false, error: 'Trading Account metadata not loaded yet; refusing blind cosignature' };
-    }
-    const outByHex = new Map<string, bigint>();
-    const inByHex = new Map<string, bigint>();
-
-    for (const inner of innerTxns) {
-      if (inner.type !== TransactionType.TRANSFER && inner.type !== 16724) {
-        console.warn('[Settlement Safety] Refused non-transfer inner tx in settlement aggregate');
-        return { ok: false, error: 'Refused non-transfer inner transaction in settlement' };
-      }
-      const sPub = String(inner.signer?.publicKey || '').toUpperCase();
-      if (ownerPubUpper && sPub === ownerPubUpper && tradingPubUpper !== ownerPubUpper) {
-        return { ok: false, error: 'Security block: Settlement attempted to spend directly from personal Main Wallet' };
-      }
-      const recipObj = inner.recipient || inner.recipientAddress;
-      const rAddr = recipObj && typeof recipObj.plain === 'function' ? normalizeAddrStr(recipObj.plain()) : '';
-      for (const m of (inner.mosaics || [])) {
-        const mHex = m.id.toHex().toUpperCase();
-        const amt = m.amount && typeof m.amount.toHex === 'function'
-          ? BigInt('0x' + m.amount.toHex())
-          : BigInt(m.amount.compact ? m.amount.compact() : m.amount);
-        if (amt <= 0n) {
-          return { ok: false, error: 'Security block: Settlement contains zero or negative transfer amount' };
-        }
-        if (tradingPubUpper && sPub === tradingPubUpper) {
-          outByHex.set(mHex, (outByHex.get(mHex) || 0n) + amt);
-        }
-        if (tradingAddrUpper && rAddr === tradingAddrUpper) {
-          inByHex.set(mHex, (inByHex.get(mHex) || 0n) + amt);
-        }
-      }
-    }
-
-    // Gap B verification: never blind-sign outflows from Trading Account without verifying against own signed order
-    // Supports BOTH Taker (orderContext) AND Maker (orderContext.participantContexts[ownerPubLower]) zero-trust!
-    let verifiedOrderFingerprint: string | null = null;
-    let verifiedOrderSide: 'buy' | 'sell' | null = null;
-    let verifiedOrderOutXpx = 0n;
-    let verifiedOrderOutQuote = 0n;
-
-    if (outByHex.size > 0) {
-      let verifiedOrd: { pair: string; side: 'buy' | 'sell'; price: string; amount: string } | null = null;
-      const rootCtx = settlement.orderContext;
-      const pMap = rootCtx && typeof rootCtx.participantContexts === 'object' ? rootCtx.participantContexts : null;
-      const participantCtx = pMap ? (pMap[ownerPubLower] || pMap[ownerPubUpper] || null) : null;
-      const candidateCtx = participantCtx || rootCtx;
-      // Strict publicKey ownership check: never assume missing publicKey belongs to the logged-in user
-      const ctxIsMine = Boolean(
-        candidateCtx &&
-        candidateCtx.publicKey &&
-        String(candidateCtx.publicKey).toUpperCase() === ownerPubUpper
-      );
-
-      if (ctxIsMine && candidateCtx && candidateCtx.signature && candidateCtx.nonce && candidateCtx.expiry) {
-        // Security: Always derive domain separator from the active network locally (blocks cross-network replay)
-        const domainSep = `${getActiveNetworkId()}:SiriusCLOB-v1`;
-        const normPair = String(candidateCtx.pair || 'XPX/USDT').toUpperCase().replace('_', '/');
-        const normSide = String(candidateCtx.side || '').toLowerCase() === 'sell' ? 'sell' : 'buy';
-        const normType = String(candidateCtx.type || '') === 'PostOnly' ? 'PostOnly' : (String(candidateCtx.type || '') === 'Market' ? 'Market' : 'Limit');
-        const msg = `${domainSep}:ORDER:${normPair}:${normSide}:${normType}:${String(candidateCtx.price)}:${String(candidateCtx.amount)}:${candidateCtx.nonce}:${candidateCtx.expiry}`;
-        const sigOk = KeyPair.verify(
-          hexToUint8(ownerPubUpper),
-          new TextEncoder().encode(msg),
-          hexToUint8(String(candidateCtx.signature)),
-          DerivationScheme.Ed25519Sha3
-        );
-        if (!sigOk) {
-          return { ok: false, error: 'Security block: Invalid order signature inside settlement context' };
-        }
-        verifiedOrd = { pair: normPair, side: normSide, price: String(candidateCtx.price), amount: String(candidateCtx.amount) };
-        verifiedOrderFingerprint = `${ownerPubUpper}:${String(candidateCtx.nonce)}:${String(candidateCtx.signature).slice(0, 16)}`;
-      } else if (settlement.orderId && recentSignedOrders.has(String(settlement.orderId))) {
-        verifiedOrd = recentSignedOrders.get(String(settlement.orderId)) || null;
-        verifiedOrderFingerprint = `${ownerPubUpper}:local:${String(settlement.orderId)}`;
-      }
-
-      if (!verifiedOrd) {
-        return { ok: false, error: 'Security block: Could not verify settlement against a locally signed order' };
-      }
-
-      const xpxHex = getMosaicHexForAsset('XPX').toUpperCase();
-      const quoteSym: ClobAsset = verifiedOrd.pair.endsWith('/BNB') ? 'BNB' : 'USDT';
-      const quoteHex = getMosaicHexForAsset(quoteSym).toUpperCase();
-      const outXpx = outByHex.get(xpxHex) || 0n;
-      const outQuote = outByHex.get(quoteHex) || 0n;
-      const inXpx = inByHex.get(xpxHex) || 0n;
-      const inQuote = inByHex.get(quoteHex) || 0n;
-      verifiedOrderSide = verifiedOrd.side;
-      verifiedOrderOutXpx = outXpx;
-      verifiedOrderOutQuote = outQuote;
-
-      for (const [hex] of outByHex.entries()) {
-        if (hex !== xpxHex && hex !== quoteHex) {
-          return { ok: false, error: `Security block: Unexpected mosaic ${hex} leaving Trading Account` };
-        }
-      }
-
-      const ordAmt = parseDecBigInt(verifiedOrd.amount, 6);
-      const ordPriceTicks = parseDecBigInt(verifiedOrd.price, 8);
-      const PRICE_SCALE = 100_000_000n;
-      const prevAcc = verifiedOrderFingerprint ? cumulativeOrderOutflows.get(verifiedOrderFingerprint) : null;
-      const alreadyCounted = Boolean(prevAcc && prevAcc.settlementIds.has(String(settlement.settlementId)));
-      const cumOutXpx = (prevAcc && !alreadyCounted ? prevAcc.outXpx : 0n) + outXpx;
-      const cumOutQuote = (prevAcc && !alreadyCounted ? prevAcc.outQuote : 0n) + outQuote;
-
-      if (verifiedOrd.side === 'buy') {
-        if (outXpx > 0n) {
-          return { ok: false, error: 'Security block: BUY settlement tried to send XPX out of Trading Account' };
-        }
-        const maxQuote = ((ordAmt * ordPriceTicks + PRICE_SCALE - 1n) / PRICE_SCALE) * 102n / 100n + 1000n;
-        if (outQuote > maxQuote || cumOutQuote > maxQuote) {
-          return { ok: false, error: 'Security block: BUY settlement quote outflow exceeds your signed order limit' };
-        }
-        if (outQuote > 0n && inXpx === 0n) {
-          return { ok: false, error: 'Security block: BUY settlement sends quote without delivering XPX' };
-        }
-        if (inXpx > 0n && outQuote > 0n && ordPriceTicks > 0n) {
-          const maxCostForFill = ((inXpx * ordPriceTicks + PRICE_SCALE - 1n) / PRICE_SCALE) * 102n / 100n + 1000n;
-          if (outQuote > maxCostForFill) {
-            return { ok: false, error: 'Security block: BUY execution cost exceeds your signed limit price' };
-          }
-        }
-      } else {
-        if (outQuote > 0n) {
-          return { ok: false, error: 'Security block: SELL settlement tried to send quote out of Trading Account' };
-        }
-        const maxXpx = (ordAmt * 102n) / 100n + 1000n;
-        if (outXpx > maxXpx || cumOutXpx > maxXpx) {
-          return { ok: false, error: 'Security block: SELL settlement XPX outflow exceeds your signed order amount' };
-        }
-        if (outXpx > 0n && inQuote === 0n) {
-          return { ok: false, error: `Security block: SELL settlement sends XPX without delivering ${quoteSym}` };
-        }
-        if (outXpx > 0n && ordPriceTicks > 0n) {
-          const minQuote = ((outXpx * ordPriceTicks) / PRICE_SCALE) * 97n / 100n;
-          if (minQuote >= 100n && inQuote < minQuote) {
-            return { ok: false, error: 'Security block: SELL settlement payout below signed limit price' };
-          }
-        }
-      }
-    }
-
-    const genHash = getActiveGenerationHash();
-    const cosig = CosignatureTransaction.signTransactionPayload(
-      signer,
-      settlement.aggregatePayload,
-      genHash
-    );
-    if (!clobApiBase.value) {
-      return { ok: false, error: 'CLOB Gateway endpoint is not configured for this network.' };
-    }
-    const res = await fetch(`${clobApiBase.value}/api/clob/trading-account/cosign-settlement`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        settlementId: settlement.settlementId,
-        cosignature: {
-          parentHash: cosig.parentHash,
-          signer: cosig.signer,
-          signature: cosig.signature,
-        },
-      }),
-    });
-    const data = await res.json();
-    if (data.ok && data.rebuilt && data.settlement && !options._retriedRebuild) {
-      cosigningSettlementIds.delete(signKey);
-      return await cosignVerifiedSettlement(data.settlement, { ...options, _retriedRebuild: true });
-    }
-    if (data.ok) {
-      cosignedSettlementIds.add(signKey);
-      if (verifiedOrderFingerprint && verifiedOrderSide) {
-        const acc = cumulativeOrderOutflows.get(verifiedOrderFingerprint) || { outXpx: 0n, outQuote: 0n, settlementIds: new Set<string>() };
-        if (!acc.settlementIds.has(String(settlement.settlementId))) {
-          acc.outXpx += verifiedOrderOutXpx;
-          acc.outQuote += verifiedOrderOutQuote;
-          acc.settlementIds.add(String(settlement.settlementId));
-          cumulativeOrderOutflows.set(verifiedOrderFingerprint, acc);
-        }
-      }
-      const approvedCount = Array.isArray(data.approvedByNodes) ? data.approvedByNodes.length : 0;
-      if (options.silentToast) {
-        shownSettlementToastIds.add(signKey);
-      } else if (!shownSettlementToastIds.has(signKey) && !data.alreadySubmitted) {
-        shownSettlementToastIds.add(signKey);
-        if (data.status === 'pending_cosign') {
-          showToast(
-            'Cosignature Recorded',
-            'Your settlement signature is saved. Waiting for counterparty co-signature before L1 broadcast.',
-            'info',
-            5000
-          );
-        } else if (data.txHash) {
-          showToast(
-            'Atomic L1 Settlement Broadcast!',
-            `On-chain atomic swap verified by ${approvedCount} validator nodes.`,
-            'trade',
-            5000,
-            data.txHash
-          );
-        }
-      }
-      fetchMySettlements({ autoCosign: false }).catch(() => {});
-      return { ok: true, txHash: data.txHash, status: data.status, approvedCount };
-    }
-    if (!data.ok) {
-      console.warn('[Settlement Cosign] Rejected:', data.error);
-      return { ok: false, error: data.error || 'Settlement cosign rejected by backend' };
-    }
-    return { ok: false };
-  } catch (err: any) {
-    console.warn('[Settlement Cosign] Notice:', err);
-    return { ok: false, error: err?.message || 'Failed to cosign settlement' };
-  } finally {
-    cosigningSettlementIds.delete(signKey);
-  }
-}
-
-const isSubmitting = ref(false);
-
-// Withdrawal State & Operations (Unified Multi-Mosaic)
-const showWithdrawModal = ref<boolean>(false);
-const withdrawAmounts = ref<Record<ClobAsset, string>>({ XPX: '', USDT: '', BNB: '' });
-const isWithdrawing = ref<boolean>(false);
-const withdrawError = ref<string>('');
-
-function getAssetWithdrawFee(asset: ClobAsset): number {
-  if (hasSmartTradingAccount.value) return 0; // Native L1 gas only, 0 exchange fee!
-  return asset === 'BNB' ? 0.001 : 1.0;
-}
-
-const withdrawSelectedEntries = computed(() => parseAssetAmounts(withdrawAmounts.value));
-
-const withdrawSummaryText = computed(() => {
-  if (withdrawSelectedEntries.value.length === 0) return '';
-  return withdrawSelectedEntries.value
-    .map((e) => {
-      const net = Math.max(0, e.amount - getAssetWithdrawFee(e.asset));
-      return `${formatClobAsset(e.asset, net)} ${e.asset}`;
-    })
-    .join(' + ');
-});
-
-const isWithdrawValid = computed(() => {
-  if (withdrawSelectedEntries.value.length === 0) return false;
-  return withdrawSelectedEntries.value.every((e) => {
-    const fee = getAssetWithdrawFee(e.asset);
-    const maxAvail = getTradingAvailableBalance(e.asset);
-    return e.amount > fee && e.amount <= maxAvail;
-  });
-});
-
-function openWithdrawModal() {
-  withdrawError.value = '';
-  withdrawAmounts.value = { XPX: '', USDT: '', BNB: '' };
-  fetchTradingAccountStatus().catch(() => {});
-  showWithdrawModal.value = true;
-}
-
-function setWithdrawAssetPct(asset: ClobAsset, pct: number) {
-  const maxAvail = getTradingAvailableBalance(asset);
-  const val = (maxAvail * pct) / 100;
-  withdrawAmounts.value[asset] = val > 0 ? formatClobAsset(asset, val) : '';
-}
-
-async function executeWithdraw() {
-  if (isWithdrawing.value) return;
-  if (hasSmartTradingAccount.value && normalizeAddrStr(activeAccount.value?.address) === normalizeAddrStr(tradingAccountAddress.value)) {
-    const ownerAddr = tradingAccountInfo.value?.tradingAccount?.ownerAddress || 'your main account';
-    withdrawError.value = `To authorize withdrawals for this Smart Trading Account, import/select linked main account (${ownerAddr}) in your wallet.`;
-    return;
-  }
-  const entries = parseAssetAmounts(withdrawAmounts.value);
-  if (entries.length === 0) {
-    withdrawError.value = 'Enter a withdrawal amount for at least one coin.';
-    return;
-  }
-  for (const e of entries) {
-    const fee = getAssetWithdrawFee(e.asset);
-    if (e.amount <= fee) {
-      withdrawError.value = `${e.asset} amount must be strictly greater than fee (${fee} ${e.asset}).`;
-      return;
-    }
-    const maxAvail = getTradingAvailableBalance(e.asset);
-    if (e.amount > maxAvail) {
-      withdrawError.value = `Requested ${e.amount} ${e.asset} exceeds available balance (${formatClobAsset(e.asset, maxAvail)} ${e.asset}).`;
-      return;
-    }
-  }
-
-  if (!clobApiBase.value) {
-    showToast('Exchange Unavailable', clobApiUnavailableReason.value || 'CLOB Gateway endpoint is not configured for this network.', 'error');
-    return;
-  }
-
-  const signer = getSignerAccount();
-  if (!signer) {
-    pendingAction.value = 'withdraw';
-    showPasswordModal.value = true;
-    passwordError.value = '';
-    return;
-  }
-
-  isWithdrawing.value = true;
-  withdrawError.value = '';
-  const netId = getActiveNetworkId();
-  const cleanAddr = (activeAccount.value?.address || '').replace(/[- ]/g, '').toUpperCase();
-  const summaryLabel = entries.map((e) => `${e.amount} ${e.asset}`).join(' + ');
-
-  try {
-    // Ensure Smart Trading Account status is loaded before routing between 2-of-2 co-signed vs legacy vault
-    if (!tradingAccountInfo.value) {
-      await fetchTradingAccountStatus().catch(() => {});
-    }
-    // Solution 2 (Model A): Single Atomic Multi-Mosaic Co-Signed Withdrawal from 2-of-2 Trading Account
-    if (hasSmartTradingAccount.value && tradingAccountPublicKey.value) {
-      const genHash = getActiveGenerationHash();
-      const mosaics = buildSortedMosaics(entries);
-      const tradingPubAcc = PublicAccount.createFromPublicKey(tradingAccountPublicKey.value, netId);
-      const innerTx = TransferTransaction.create(
-        Deadline.create(),
-        Address.createFromRawAddress(cleanAddr),
-        mosaics,
-        PlainMessage.create('SiriusCLOB: Co-Signed Withdrawal'),
-        netId
-      ).toAggregateV1(tradingPubAcc);
-
-      const withdrawInnerTxs: any[] = [innerTx];
-      // For Instant BFT Trading Accounts (minApproval=1, [ValidatorCluster]), attach a 0-mosaic owner anchor
-      // so Sirius L1 accepts ownerAcc as outer initiator while proving Owner's cryptographic authorization!
-      if (Number(tradingAccountInfo.value?.tradingAccount?.minApproval) === 1) {
-        const ownerAuthAnchor = TransferTransaction.create(
-          Deadline.create(),
-          Address.createFromRawAddress(cleanAddr),
-          [],
-          PlainMessage.create('SiriusCLOB: Authorize BFT Withdrawal'),
-          netId
-        ).toAggregateV1(signer.publicAccount);
-        withdrawInnerTxs.push(ownerAuthAnchor);
-      }
-
-      const aggTx = AggregateTransaction.createCompleteV1(
-        Deadline.create(),
-        withdrawInnerTxs,
-        netId,
-        [],
-        UInt64.fromUint(250000)
-      );
-
-      // User signs as outer initiator (satisfies Cosigner 1 of the 2-of-2 Trading Account)
-      const signedByInitiator = signer.preV2Sign(aggTx, genHash);
-
-      const res = await fetch(`${clobApiBase.value}/api/clob/trading-account/cosign-withdrawal`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          signedByInitiatorPayload: signedByInitiator.payload,
-          callerPublicKey: signer.publicKey,
-          tradingAccountPublicKey: tradingAccountPublicKey.value,
-          recipientAddress: cleanAddr,
-        }),
-      });
-      const data = await res.json();
-      if (data.ok) {
-        const nodesLabel = Array.isArray(data.approvedByNodes) ? data.approvedByNodes.join(', ') : '2-of-3 Validators';
-        showToast(
-          'Co-Signed Withdrawal Broadcast!',
-          `Withdrew ${summaryLabel} in one L1 transaction to Personal Wallet.\nCo-signed by: ${nodesLabel}`,
-          'success',
-          6500,
-          data.txHash
-        );
-        showWithdrawModal.value = false;
-        withdrawAmounts.value = { XPX: '', USDT: '', BNB: '' };
-        fetchTradingAccountStatus().catch(() => {});
-        syncFromNode().catch(() => {});
-      } else {
-        withdrawError.value = data.error || 'Co-signed withdrawal rejected';
-        showToast('Withdrawal Rejected', withdrawError.value, 'error');
-      }
-      return;
-    }
-
-    // Legacy Vault Withdrawal Path (iterates selected assets)
-    const completedAssets: string[] = [];
-    for (const e of entries) {
-      const now = Date.now();
-      const nonce = generateSecureNonce(now);
-      const expiry = now + PASSWORD_EXPIRY_MS;
-      const formattedAmt = e.amount.toFixed(6);
-      const withdrawMsg = `${netId}:SiriusCLOB-v1:WITHDRAW:${e.asset}:${formattedAmt}:${cleanAddr}:${nonce}:${expiry}`;
-      const signature = signer.signData(withdrawMsg);
-
-      const res = await fetch(`${clobApiBase.value}/api/clob/withdraw`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          asset: e.asset,
-          mosaic: e.asset,
-          amount: formattedAmt,
-          recipient: cleanAddr,
-          publicKey: signer.publicKey,
-          nonce,
-          expiry,
-          signature,
-        }),
-      });
-      const data = await res.json();
-      if (!data.ok) {
-        throw new Error(data.error || `${e.asset} withdrawal failed`);
-      }
-      if (data.balances) applyBalances(data.balances);
-      completedAssets.push(`${e.amount} ${e.asset}`);
-    }
-
-    showToast(
-      'Withdrawal Broadcast',
-      `Withdrew ${completedAssets.join(' + ')} to your Sirius account.`,
-      'success',
-      6000
-    );
-    showWithdrawModal.value = false;
-    withdrawAmounts.value = { XPX: '', USDT: '', BNB: '' };
-    syncFromNode().catch(() => {});
-  } catch (err: any) {
-    withdrawError.value = err.message || 'Withdrawal failed';
-    showToast('Withdrawal Error', withdrawError.value, 'error');
-  } finally {
-    isWithdrawing.value = false;
-  }
-}
-
-function generateSecureNonce(now = Date.now()): string {
-  if (typeof window !== 'undefined' && window.crypto && window.crypto.getRandomValues) {
-    const arr = new Uint32Array(2);
-    window.crypto.getRandomValues(arr);
-    return `${now}_${arr[0].toString(16)}${arr[1].toString(16)}`;
-  }
-  return `${now}_${Math.floor(Math.random() * 1000000000)}`;
-}
-
-
-
 async function handleTradeButtonClick() {
   if (isSubmitting.value) return;
   if (!activeAccount.value) {
     showToast("Log In Required", "Please select or log into your Sirius wallet account before trading.", "warning");
     router.push("/wallets");
-    return;
-  }
-  if (!isNativeL1Mode.value && !hasSmartTradingAccount.value) {
-    if (isTradingAccountPending.value) {
-      showToast(
-        "Smart Trading Account Confirming",
-        "Your Smart Trading Account is confirming on Sirius L1 (~15–30s). Please wait a moment before placing orders.",
-        "info",
-        5000
-      );
-      return;
-    }
-    showToast(
-      "Activate Smart Trading First",
-      "Activate your Smart Trading Account to enable 1-click on-chain trading protected by 2-of-3 independent validator nodes.",
-      "info",
-      6000
-    );
-    openTradingSetupModal();
     return;
   }
   // Only require session password unlock on Mainnet
@@ -4164,129 +2505,6 @@ async function submitOrder() {
     return;
   }
 
-  const now = Date.now();
-  const nonce = generateSecureNonce(now);
-  const expiry = now + PASSWORD_EXPIRY_MS;
-  const normPair = (selectedPair.value || 'XPX/USDT').toUpperCase().replace('_', '/');
-  const normSide = orderSide.value === 'sell' ? 'sell' : 'buy';
-  const normType = orderType.value === 'Market' ? 'Market' : 'Limit';
-  const priceStr = formatSignDecimal(currentExecPrice, 8);
-  const amountStr = formatSignDecimal(currentExecAmount, 6);
-  const netId = getActiveNetworkId();
-  const orderMsg = `${netId}:SiriusCLOB-v1:ORDER:${normPair}:${normSide}:${normType}:${priceStr}:${amountStr}:${nonce}:${expiry}`;
-  const signature = signer.signData(orderMsg);
-  try {
-    const res = await fetch(`${clobApiBase.value}/api/clob/order`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        pair: selectedPair.value,
-        side: orderSide.value,
-        type: orderType.value,
-        price: priceStr,
-        amount: amountStr,
-        publicKey: signer.publicKey,
-        nonce,
-        expiry,
-        signature,
-      }),
-    });
-
-    const data = await res.json();
-    if (data.ok) {
-      if (data.orderId) {
-        recentSignedOrders.set(String(data.orderId), {
-          pair: normPair,
-          side: normSide,
-          price: priceStr,
-          amount: amountStr,
-        });
-      }
-      applyBalances(data.balances);
-
-      // Immediately handle atomic L1 trade settlement:
-      // - Option 1 (Instant BFT DEX mode): already broadcast by 2-of-3 Validators -> zero second signature needed!
-      // - Legacy 2-of-2 mode: auto-cosign immediately on the taker's side.
-      let settleRes: { ok: boolean; txHash?: string; status?: string; approvedCount?: number; error?: string } | null = null;
-      if (data.pendingSettlement) {
-        const ps = data.pendingSettlement;
-        if (ps.instantSettled || ps.status === 'broadcast' || ps.status === 'confirmed') {
-          settleRes = {
-            ok: true,
-            txHash: ps.txHash,
-            status: ps.status,
-            approvedCount: Array.isArray(ps.approvedByNodes) ? ps.approvedByNodes.length : 2,
-          };
-        } else if (ps.status === 'failed' && ps.instantSettlementError) {
-          settleRes = {
-            ok: false,
-            error: ps.instantSettlementError,
-          };
-        } else {
-          settleRes = await cosignVerifiedSettlement(ps, { silentToast: true }).catch((e: any) => ({
-            ok: false,
-            error: e?.message || 'Settlement co-signing failed',
-          }));
-        }
-      }
-
-      const orderId = data.orderId || ++nextOrderId;
-      if (settleRes && !settleRes.ok && settleRes.error) {
-        showToast(
-          'Trade Matched — L1 Settlement Failed',
-          `Order #${orderId} matched, but Sirius L1 rejected settlement:\n${settleRes.error}`,
-          'error',
-          7500
-        );
-      } else if (data.fillsCount > 0) {
-        const actionVerb = String(data.side || '').toLowerCase() === 'sell' ? 'Sold' : 'Bought';
-        const filledQty = Number(data.filledAmount || data.amount || 0).toLocaleString();
-        if (settleRes?.ok && settleRes.status === 'pending_cosign') {
-          showToast(
-            'Trade Matched — Waiting for Counterparty',
-            `${actionVerb} ${filledQty} XPX on ${selectedPair.value}. Your co-signature is recorded; L1 settlement will broadcast once the counterparty co-signs.`,
-            'info',
-            6000
-          );
-        } else {
-          const txHashToShow = settleRes?.txHash || data.settlementTxHash;
-          const summaryMsg = settleRes?.ok && txHashToShow
-            ? `${actionVerb} ${filledQty} XPX on ${selectedPair.value}. Co-signed by your wallet & ${settleRes.approvedCount || 2} validator nodes and sent to Sirius L1 (confirms in ~15s).`
-            : `${actionVerb} ${filledQty} XPX on ${selectedPair.value}. Your trading balance has been updated.`;
-          showToast(
-            'Trade Executed & Settled!',
-            summaryMsg,
-            'trade',
-            6000,
-            txHashToShow
-          );
-        }
-      } else if (orderType.value === 'Market') {
-        showToast(
-          'Market Order Unfilled',
-          'No trade executed: opposing liquidity was empty or order was cancelled by Self-Trade Prevention (STP).',
-          'warning',
-          5000
-        );
-      } else {
-        showToast(
-          'Order Placed!',
-          `Resting Order #${orderId} on book: ${data.side} ${Number(data.amount || 0).toLocaleString()} XPX @ ${formatPrice(data.price)} on ${selectedPair.value}.`,
-          'success',
-          4500
-        );
-      }
-
-      isSubmitting.value = false;
-      syncFromNode().catch(() => {});
-    } else {
-      handleApiError(res, data, 'Order Error');
-    }
-  } catch (err: any) {
-    showToast('Connection Error', `Could not reach CLOB service at ${clobApiBase.value} (${err.message})`, 'error', 5000);
-  } finally {
-    isSubmitting.value = false;
-  }
 }
 
 function prefillEditL1Order(order: any) {
@@ -4357,40 +2575,6 @@ async function cancelOrder(id: number) {
     return;
   }
 
-  const now = Date.now();
-  const nonce = generateSecureNonce(now);
-  const expiry = now + PASSWORD_EXPIRY_MS;
-  const normPair = (selectedPair.value || 'XPX/USDT').toUpperCase().replace('_', '/');
-  const netId = getActiveNetworkId();
-  const cancelMsg = `${netId}:SiriusCLOB-v1:CANCEL:${normPair}:${id}:${nonce}:${expiry}`;
-  const signature = signer.signData(cancelMsg);
-
-  try {
-    const res = await fetch(`${clobApiBase.value}/api/clob/cancel`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        orderId: id,
-        pair: selectedPair.value,
-        publicKey: signer.publicKey,
-        nonce,
-        expiry,
-        signature,
-      }),
-    });
-    const data = await res.json();
-    if (data.ok) {
-      applyBalances(data.balances);
-      myOpenOrders.value = myOpenOrders.value.filter((o) => o.id !== id);
-      showToast('Order Cancelled', `Order #${id} cancelled. Escrow refunded to available balance.`, 'info');
-      syncFromNode().catch(() => {});
-      return;
-    } else {
-      handleApiError(res, data, 'Cancellation Failed');
-    }
-  } catch (err: any) {
-    showToast('Cancellation Failed', err.message, 'error');
-  }
 }
 
 async function cancelAllOrders() {
@@ -4418,40 +2602,7 @@ async function cancelAllOrders() {
     return;
   }
 
-  const now = Date.now();
-  const nonce = generateSecureNonce(now);
-  const expiry = now + PASSWORD_EXPIRY_MS;
-  const normPair = (selectedPair.value || 'XPX/USDT').toUpperCase().replace('_', '/');
-  const netId = getActiveNetworkId();
-  const cancelAllMsg = `${netId}:SiriusCLOB-v1:CANCEL_ALL:${normPair}:${nonce}:${expiry}`;
-  const signature = signer.signData(cancelAllMsg);
-
-  try {
-    const res = await fetch(`${clobApiBase.value}/api/clob/cancel/all`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        pair: selectedPair.value,
-        publicKey: signer.publicKey,
-        nonce,
-        expiry,
-        signature,
-      }),
-    });
-    const data = await res.json();
-    if (data.ok) {
-      myOpenOrders.value = [];
-      await syncFromNode();
-      showToast('Cancel-All Executed', 'All active orders cancelled with 3/3 BFT consensus.', 'info');
-    } else {
-      handleApiError(res, data, 'Cancel-All Failed');
-    }
-  } catch (err: any) {
-    showToast('Cancel-All Failed', err.message, 'error');
-  }
 }
-
-
 
 // Candlestick Chart Engine (TradingView Lightweight Charts v5)
 interface Candle {
@@ -4551,9 +2702,7 @@ async function fetchRealCandles(tf?: ChartInterval) {
   if (!clobApiBase.value) return;
   const targetTf = tf || activeInterval.value;
   const pairParam = selectedPair.value.toLowerCase().replace('/', '_');
-  const endpoint = isNativeL1Mode.value
-    ? `${clobApiBase.value}/api/l1-exchange/candles?pair=${pairParam}&interval=${targetTf}&limit=200`
-    : `${clobApiBase.value}/api/clob/candles?pair=${pairParam}&interval=${targetTf}&limit=200`;
+  const endpoint = `${clobApiBase.value}/api/l1-exchange/candles?pair=${pairParam}&interval=${targetTf}&limit=200`;
   try {
     const res = await fetch(endpoint);
     if (res.ok) {
@@ -4931,19 +3080,12 @@ function connectClobWs() {
         const msg = JSON.parse(String(evt.data || '{}'));
         const activePairParam = selectedPair.value.toLowerCase().replace('/', '_');
         if (msg.market && msg.market !== activePairParam) return;
-        if (msg.type === 'snapshot' && !isNativeL1Mode.value) {
+        if (msg.type === 'l1_snapshot') {
           if (msg.depth) applyDepthPayload(msg.depth, activePairParam);
           if (Array.isArray(msg.trades)) applyTradesPayload(msg.trades, activePairParam);
-        } else if (msg.type === 'depth' && msg.data && !isNativeL1Mode.value) {
+        } else if (msg.type === 'l1_depth' && msg.data) {
           applyDepthPayload(msg.data, activePairParam);
-        } else if (msg.type === 'trades' && Array.isArray(msg.data) && !isNativeL1Mode.value) {
-          applyTradesPayload(msg.data, activePairParam);
-        } else if (msg.type === 'l1_snapshot' && isNativeL1Mode.value) {
-          if (msg.depth) applyDepthPayload(msg.depth, activePairParam);
-          if (Array.isArray(msg.trades)) applyTradesPayload(msg.trades, activePairParam);
-        } else if (msg.type === 'l1_depth' && msg.data && isNativeL1Mode.value) {
-          applyDepthPayload(msg.data, activePairParam);
-        } else if (msg.type === 'l1_trades' && Array.isArray(msg.data) && isNativeL1Mode.value) {
+        } else if (msg.type === 'l1_trades' && Array.isArray(msg.data)) {
           applyTradesPayload(msg.data, activePairParam);
         } else if (msg.type === 'user_event') {
           syncFromNode().catch(() => {});
@@ -4989,11 +3131,7 @@ watch(selectedPair, () => {
 });
 
 watch(() => activeAccount.value?.publicKey, () => {
-  lastSeenSettlementStates.clear();
-  pendingSettlements.value = [];
-  recentSettlements.value = [];
   sendWsSubscribe();
-  fetchMySettlements({ autoCosign: false });
 });
 
 watch(clobApiBase, () => {
@@ -5008,8 +3146,6 @@ watch(clobApiBase, () => {
     connectClobWs();
   } else {
     isConnected.value = false;
-    pendingSettlements.value = [];
-    recentSettlements.value = [];
   }
 });
 
@@ -5098,89 +3234,6 @@ async function syncFromNode() {
       }
       return;
     }
-
-    // Run all independent market + account requests in parallel (cuts 10-call waterfall by ~5-8x!)
-    const [
-      ,
-      depthRes,
-      tradesRes,
-      ,
-      oracleRes,
-      ordersRes,
-      mmRes,
-      balRes,
-      ,
-    ] = await Promise.allSettled([
-      fetchOnChainBalances(),
-      fetchJsonSafe(`${clobApiBase.value}/api/clob/depth?pair=${pairParam}`),
-      fetchJsonSafe(`${clobApiBase.value}/api/clob/trades?pair=${pairParam}&limit=100`),
-      fetchRealCandles(activeInterval.value),
-      fetchJsonSafe(`${clobApiBase.value}/api/clob/oracle/pancakeswap`),
-      fetchJsonSafe(`${clobApiBase.value}/api/clob/orders/open?publicKey=${pubKey}&pair=${pairParam}`),
-      fetchJsonSafe(`${clobApiBase.value}/api/clob/mm/status`),
-      fetchJsonSafe(`${clobApiBase.value}/api/clob/balance?publicKey=${pubKey}`),
-      fetchTradingAccountStatus(),
-    ]);
-
-    // Drop stale response if user switched pairs mid-flight
-    if (selectedPair.value !== pairAtStart || myGen !== syncGeneration) {
-      return;
-    }
-
-    // 1. Apply Live Depth (reuses shared helper with flash-on-change & diffing)
-    if (depthRes.status === 'fulfilled' && depthRes.value.ok) {
-      applyDepthPayload(depthRes.value.data, pairParam);
-    } else if (depthRes.status === 'rejected' || (depthRes.status === 'fulfilled' && !depthRes.value.ok)) {
-      isConnected.value = false;
-    }
-
-    // 2. Apply Real Trades (reuses shared helper with 100-trade cap & bounded timestamp map)
-    if (tradesRes.status === 'fulfilled' && tradesRes.value.ok && Array.isArray(tradesRes.value.data)) {
-      applyTradesPayload(tradesRes.value.data, pairParam);
-    }
-
-    // 3. Apply PancakeSwap Oracle
-    if (oracleRes.status === 'fulfilled' && oracleRes.value.ok && oracleRes.value.data?.ok) {
-      const pJson = oracleRes.value.data;
-      pancakeOracle.value = pJson;
-      if (!orderPrice.value || orderPrice.value === 0.005 || orderPrice.value === 0.00000834) {
-        orderPrice.value = isBnbPair.value ? pJson.priceBnb : pJson.priceUsdt;
-      }
-    }
-
-    // 4. Apply Open Resting Orders (diff-checked)
-    if (ordersRes.status === 'fulfilled' && ordersRes.value.ok && Array.isArray(ordersRes.value.data?.orders)) {
-      const rawOrders = ordersRes.value.data.orders;
-      const openSig = `${pairParam}:${pubKey}:${rawOrders.length}:${rawOrders.map((o: any) => `${o.id || o.orderId}:${o.filled || ''}`).join(',')}`;
-      if (openSig !== lastOpenOrdersSig) {
-        lastOpenOrdersSig = openSig;
-        myOpenOrders.value = rawOrders.map((o: any) => ({
-          id: o.id || o.orderId,
-          type: o.type || 'Limit',
-          side: o.side,
-          price: parseFloat(o.price),
-          amount: parseFloat(o.amount),
-          filled: o.filled || '0%',
-          status: o.status || 'Open',
-        }));
-      }
-    }
-
-    // 5. Apply 24h Market Maker Volume
-    if (mmRes.status === 'fulfilled' && mmRes.value.ok && mmRes.value.data?.volumeXPX > 0) {
-      volume24h.value = Math.round(mmRes.value.data.volumeXPX / 1_000_000);
-    }
-
-    // 6. Apply Sandbox Balance
-    if (balRes.status === 'fulfilled' && balRes.value.ok && balRes.value.data?.ok && balRes.value.data?.balances) {
-      applyBalances(balRes.value.data.balances);
-    }
-
-    // 7. Always sync pending & recent settlement signature states (even before password unlock so
-    // User1 immediately sees which order needs signing, and User2 sees live 1/2 -> 2/2 updates!)
-    if (activeAccount.value?.publicKey) {
-      await fetchMySettlements({ autoCosign: true });
-    }
   } catch (_) {
     isConnected.value = false;
   } finally {
@@ -5221,15 +3274,13 @@ onMounted(async () => {
     window.addEventListener('resize', checkMobile);
   }
 
-  // Handle deep-link from Wallet Home Screen ("Sign Order ->" or "View Open Orders ->")
+  // Handle deep-link query params
   const qPair = String(route.query.pair || '').toUpperCase();
-  if (qPair === 'XPX/BNB' || qPair === 'XPX/USDT') {
-    selectedPair.value = qPair as 'XPX/USDT' | 'XPX/BNB';
+  if (qPair === 'XPX/BNB' || qPair === 'XPX/USDT' || qPair === 'BNB/USDT') {
+    selectedPair.value = qPair as 'XPX/USDT' | 'XPX/BNB' | 'BNB/USDT';
   }
-  const qAction = String(route.query.action || '');
   const qTab = String(route.query.tab || '');
-  const qSettlementId = String(route.query.settlementId || '');
-  if (qTab === 'orders' || qAction === 'signSettlement') {
+  if (qTab === 'orders') {
     activeTab.value = 'orders';
     mobileTradeTab.value = 'orders';
   }
@@ -5240,31 +3291,14 @@ onMounted(async () => {
   fetchClobConfig();
   await syncFromNode();
 
-  if (qAction === 'signSettlement' && settlementsNeedingMySignature.value.length > 0) {
-    if (qSettlementId) {
-      signSpecificSettlement(qSettlementId);
-    } else {
-      focusOpenOrdersAndSign();
-    }
-  }
-
   wsDisposed = false;
   connectClobWs();
   pollTimer = setInterval(() => {
     pollTickCount++;
-    // Fast-poll settlements every 3s while awaiting counterparty signature or L1 confirmation
-    if (hasActivePendingSettlements.value && activeAccount.value?.publicKey) {
-      fetchMySettlements({ autoCosign: true });
-    }
-    // When WebSocket is connected, relax full fallback REST polling to every 12s (4th tick)
+    // When WebSocket is connected, relax fallback REST polling to every 12s (4th tick)
     if (wsConnected.value && pollTickCount % 4 !== 0) return;
     syncFromNode();
   }, 3000);
-  countdownTimer = setInterval(() => {
-    if (hasActivePendingSettlements.value) {
-      countdownNowMs.value = Date.now();
-    }
-  }, 15000);
 });
 
 onUnmounted(() => {
@@ -5286,18 +3320,6 @@ onUnmounted(() => {
     chart = null;
   }
   if (pollTimer) clearInterval(pollTimer);
-  if (countdownTimer) {
-    clearInterval(countdownTimer);
-    countdownTimer = null;
-  }
-  if (activationPollTimer) {
-    clearInterval(activationPollTimer);
-    activationPollTimer = null;
-  }
-  if (topUpPollTimer) {
-    clearInterval(topUpPollTimer);
-    topUpPollTimer = null;
-  }
 });
 </script>
 
