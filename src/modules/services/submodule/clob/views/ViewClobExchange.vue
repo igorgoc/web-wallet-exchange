@@ -615,7 +615,13 @@
 
           <!-- 2-Hop Atomic Route Banner -->
           <div v-if="isTwoHopPair" class="mb-2 px-2.5 py-1.5 rounded bg-emerald-950/50 border border-emerald-500/30 text-[11px] text-emerald-300">
-            ⚡ <strong>2-Hop Atomic Route:</strong> {{ orderSide === 'buy' ? 'USDT → XPX → BNB' : 'BNB → XPX → USDT' }} in 1 signature &amp; 1 Sirius block.
+            <div>⚡ <strong>2-Hop Atomic Route:</strong> {{ orderSide === 'buy' ? 'USDT → XPX → BNB' : 'BNB → XPX → USDT' }} in 1 signature &amp; 1 Sirius block.</div>
+            <div class="mt-0.5 text-[10px] font-mono text-emerald-200/80">
+              Fillable L1 Book Liquidity: <strong>{{ twoHopFillableBnb.toFixed(6) }} BNB</strong>
+              <span v-if="Number(orderAmount) > 0 && twoHopFillableBnb > 0 && Number(orderAmount) > twoHopFillableBnb" class="text-amber-300 ml-1">
+                (will partial-fill up to {{ twoHopFillableBnb.toFixed(6) }} BNB)
+              </span>
+            </div>
           </div>
 
           <!-- Pillar 3: Gasless 0-XPX Onboarding Banner -->
@@ -939,7 +945,7 @@
           </div>
 
           <div v-if="isTwoHopPair" class="mb-2 px-2.5 py-1.5 rounded bg-emerald-950/50 border border-emerald-500/30 text-[11px] text-emerald-300">
-            ⚡ <strong>2-Hop Atomic:</strong> {{ orderSide === 'buy' ? 'USDT → XPX → BNB' : 'BNB → XPX → USDT' }} (1 Sig, 1 Block)
+            ⚡ <strong>2-Hop Atomic:</strong> {{ orderSide === 'buy' ? 'USDT → XPX → BNB' : 'BNB → XPX → USDT' }} • Fillable: <span class="font-mono">{{ twoHopFillableBnb.toFixed(6) }} BNB</span>
           </div>
           <div v-if="isGaslessEligible" class="mb-2 px-2.5 py-1.5 rounded bg-cyan-950/50 border border-cyan-500/35 text-[11px] text-cyan-200">
             ⚡ <strong>Gasless First-Trade:</strong> 0 XPX needed (1 XPX fee from trade).
@@ -1598,6 +1604,11 @@ function snapToTick(val: number, tick: number): number {
 const selectedPair = ref<'XPX/USDT' | 'XPX/BNB' | 'BNB/USDT'>('XPX/USDT');
 const isBnbPair = computed(() => selectedPair.value === 'XPX/BNB');
 const isTwoHopPair = computed(() => selectedPair.value === 'BNB/USDT');
+const twoHopFillableBnb = computed(() => {
+  if (!isTwoHopPair.value) return 0;
+  const sideRows = orderSide.value === 'buy' ? asks.value : bids.value;
+  return sideRows.reduce((sum, r) => sum + (Number(r.amount) || 0), 0);
+});
 const quoteSymbol = computed(() => isBnbPair.value ? 'BNB' : 'USDT');
 const baseSymbol = computed(() => isTwoHopPair.value ? 'BNB' : 'XPX');
 const priceDecimals = computed(() => isTwoHopPair.value ? 2 : (isBnbPair.value ? 8 : 6));
@@ -3210,8 +3221,13 @@ async function submitOrder() {
           activeTab.value = 'orders';
         }
 
+        const filledQuote = Number(quote.summary?.sweepQuoteFloat || 0);
+        const isPartial2Hop = quote.is2Hop && Number(quote.summary?.remainderBaseFloat || 0) > 0;
+        const partialNote = isPartial2Hop
+          ? ` (partial fill of ${currentExecAmount} BNB — book depth limit)`
+          : '';
         const desc = quote.is2Hop
-          ? `2-Hop Atomic Swap (${quote.route}) matched ${legsCount} maker(s) — confirming on Sirius L1${etaTag}${latTag}.`
+          ? `2-Hop Atomic Swap (${quote.route}): ${filledBase.toFixed(6)} BNB ↔ $${filledQuote.toFixed(4)} USDT${partialNote} — confirming on Sirius L1${etaTag}${latTag}.`
           : willReplace
             ? `Replacing your active L1 ${l1Side} order in 1 single block — confirming${etaTag}${latTag}.`
             : legsCount > 0 && willPost
@@ -3743,7 +3759,7 @@ function applyTradesPayload(tradeData: any[], pairParam: string) {
   lastTradesSig = tradesSig;
   const activeKeys = new Set<string>();
   trades.value = orderedNewestFirst.map(({ t, idx }) => {
-    const isL1Trade = t.source === 'native_l1_exchange';
+    const isL1Trade = t.source === 'native_l1_exchange' || t.source === 'native_l1_2hop_exchange';
     const price = isL1Trade ? Number(t.price) : (Number(t.price) / 100_000_000);
     const amount = isL1Trade
       ? Number(t.baseAmount ?? (Number(t.base_amount || 0) / 1_000_000))
