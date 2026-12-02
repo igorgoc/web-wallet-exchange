@@ -1495,6 +1495,10 @@ function handleBackToWallet() {
 
 // Dynamic exchange network parameters (auto-synced with backend /api/clob/config)
 const isFaucetSupported = ref<boolean>(true);
+const runtimeMosaicsNetworkId = ref<number | null>(null);
+const runtimeXpxMosaicId = ref<string>('');
+const runtimeUsdtMosaicId = ref<string>('');
+const runtimeBnbMosaicId = ref<string>('');
 
 // --- State & Types ---
 interface OrderBookEntry {
@@ -1616,7 +1620,10 @@ async function executeSiriusBridgeTransfer(instruction: {
   }
   const signed = signBridgeWithdrawTransfer(signer, instruction);
   const txHash = String(signed.hash || '').toUpperCase();
-  const res = await announceSignedL1Tx(clobApiBase.value, signed, 'xpx_usdt');
+  const isBnbMosaic =
+    Boolean(runtimeBnbMosaicId.value) &&
+    String(instruction.mosaicId || '').replace(/^0x/i, '').toUpperCase() === runtimeBnbMosaicId.value.toUpperCase();
+  const res = await announceSignedL1Tx(clobApiBase.value, signed, isBnbMosaic ? 'xpx_bnb' : 'xpx_usdt');
   if (!res || !res.ok) {
     throw new Error(res?.error || 'Sirius node rejected the bridge withdrawal transaction.');
   }
@@ -2038,10 +2045,16 @@ async function fetchOnChainBalances() {
       const data = await res.json();
       if (isStale()) return;
       const mosaics = data.account?.mosaics || [];
-      const isMainnet = getActiveNetworkId() === 184;
-      const xpxHex = isMainnet ? '402B2F579FAEBC59' : '13BFC518E40549D7';
-      const usdtHex = isMainnet ? '7525381A171D1E44' : '4430AEFEF7E15D0C';
-      const bnbHex = isMainnet ? '1E5C5FADEC7B34DD' : '3CC1D3CE7447B6F9';
+      const activeNetId = getActiveNetworkId();
+      const isMainnet = activeNetId === 184;
+      const env = (typeof import.meta !== 'undefined' && (import.meta as any).env) || {};
+      const useSynced = runtimeMosaicsNetworkId.value === activeNetId;
+      const xpxHex = (useSynced && runtimeXpxMosaicId.value)
+        || (isMainnet ? '402B2F579FAEBC59' : '13BFC518E40549D7');
+      const usdtHex = (useSynced && runtimeUsdtMosaicId.value)
+        || (isMainnet ? String(env.VITE_SIRIUS_MAINNET_USDT_MOSAIC_ID || '').trim().toUpperCase() : '4430AEFEF7E15D0C');
+      const bnbHex = (useSynced && runtimeBnbMosaicId.value)
+        || (isMainnet ? String(env.VITE_SIRIUS_MAINNET_BNB_MOSAIC_ID || '').trim().toUpperCase() : '3CC1D3CE7447B6F9');
 
       let foundXpx = 0;
       let foundUsdt = 0;
@@ -2951,15 +2964,20 @@ const PASSWORD_EXPIRY_MS = 20 * 60 * 1000;
 let sessionTimer: any = null;
 let unlockedSessionAddr: string | null = null;
 
+const SESSION_STORAGE_PREFIX = '_sirius_dex_session_key_';
+const LEGACY_SESSION_STORAGE_PREFIX = '_clob_testnet_key_';
+
 function setTradingSessionKey(priv: string) {
   sessionTradingPrivateKey.value = priv;
   const rawAddr = (activeAccount.value?.address || '').replace(/[- ]/g, '').toUpperCase();
   if (unlockedSessionAddr && unlockedSessionAddr !== rawAddr) {
-    sessionStorage.removeItem('_clob_testnet_key_' + unlockedSessionAddr);
+    sessionStorage.removeItem(SESSION_STORAGE_PREFIX + unlockedSessionAddr);
+    sessionStorage.removeItem(LEGACY_SESSION_STORAGE_PREFIX + unlockedSessionAddr);
   }
   // Persist strictly to sessionStorage for page reloads during active browser session (never in persistent localStorage)
   if (rawAddr) {
-    sessionStorage.setItem('_clob_testnet_key_' + rawAddr, priv);
+    sessionStorage.setItem(SESSION_STORAGE_PREFIX + rawAddr, priv);
+    sessionStorage.removeItem(LEGACY_SESSION_STORAGE_PREFIX + rawAddr);
     unlockedSessionAddr = rawAddr;
   }
   // Enforce 20-minute inactivity session expiration across all networks
@@ -2987,12 +3005,14 @@ function lockTradingSession() {
     sessionTimer = null;
   }
   if (unlockedSessionAddr) {
-    sessionStorage.removeItem('_clob_testnet_key_' + unlockedSessionAddr);
+    sessionStorage.removeItem(SESSION_STORAGE_PREFIX + unlockedSessionAddr);
+    sessionStorage.removeItem(LEGACY_SESSION_STORAGE_PREFIX + unlockedSessionAddr);
     unlockedSessionAddr = null;
   }
   const rawAddr = (activeAccount.value?.address || '').replace(/[- ]/g, '').toUpperCase();
   if (rawAddr) {
-    sessionStorage.removeItem('_clob_testnet_key_' + rawAddr);
+    sessionStorage.removeItem(SESSION_STORAGE_PREFIX + rawAddr);
+    sessionStorage.removeItem(LEGACY_SESSION_STORAGE_PREFIX + rawAddr);
   }
 }
 
@@ -3046,7 +3066,7 @@ function getSignerAccount(): any {
 
   // Resolve active session key from sessionStorage if available (always re-arming 20-min timer)
   const rawAddr = (activeAccount.value.address || '').replace(/[- ]/g, '').toUpperCase();
-  const stored = sessionStorage.getItem('_clob_testnet_key_' + rawAddr);
+  const stored = sessionStorage.getItem(SESSION_STORAGE_PREFIX + rawAddr) || sessionStorage.getItem(LEGACY_SESSION_STORAGE_PREFIX + rawAddr);
   if (stored) {
     try {
       const acc = Account.createFromPrivateKey(stored, netId, 1);
@@ -4253,6 +4273,16 @@ async function fetchClobConfig() {
       const data = await res.json();
       if (data && data.ok) {
         if (typeof data.faucetEnabled === 'boolean') isFaucetSupported.value = data.faucetEnabled;
+        const cfgNet = Number(data.networkType || data.network?.networkType || 0);
+        if (cfgNet === 168 || cfgNet === 184) {
+          runtimeMosaicsNetworkId.value = cfgNet;
+          const pairs: any[] = Array.isArray(data.pairs) ? data.pairs : [];
+          const usdtPair = pairs.find((p) => String(p.symbol || '').toUpperCase() === 'XPX/USDT');
+          const bnbPair = pairs.find((p) => String(p.symbol || '').toUpperCase() === 'XPX/BNB');
+          if (usdtPair?.baseMosaicId) runtimeXpxMosaicId.value = String(usdtPair.baseMosaicId).toUpperCase();
+          if (usdtPair?.quoteMosaicId) runtimeUsdtMosaicId.value = String(usdtPair.quoteMosaicId).toUpperCase();
+          if (bnbPair?.quoteMosaicId) runtimeBnbMosaicId.value = String(bnbPair.quoteMosaicId).toUpperCase();
+        }
       }
     }
   } catch (_) {}
