@@ -613,17 +613,6 @@
             </div>
           </div>
 
-          <!-- 2-Hop Atomic Route Banner -->
-          <div v-if="isTwoHopPair" class="mb-2 px-2.5 py-1.5 rounded bg-emerald-950/50 border border-emerald-500/30 text-[11px] text-emerald-300">
-            <div>⚡ <strong>2-Hop Atomic Route:</strong> {{ orderSide === 'buy' ? 'USDT → XPX → BNB' : 'BNB → XPX → USDT' }} in 1 signature &amp; 1 Sirius block.</div>
-            <div class="mt-0.5 text-[10px] font-mono text-emerald-200/80">
-              Fillable L1 Book Liquidity: <strong>{{ twoHopFillableBnb.toFixed(6) }} BNB</strong>
-              <span v-if="Number(orderAmount) > 0 && twoHopFillableBnb > 0 && Number(orderAmount) > twoHopFillableBnb" class="text-amber-300 ml-1">
-                (will partial-fill up to {{ twoHopFillableBnb.toFixed(6) }} BNB)
-              </span>
-            </div>
-          </div>
-
           <!-- Pillar 3: Gasless 0-XPX Onboarding Banner -->
           <div v-if="isGaslessEligible" class="mb-2 px-2.5 py-1.5 rounded bg-cyan-950/50 border border-cyan-500/35 text-[11px] text-cyan-200">
             ⚡ <strong>Gasless Onboarding Active:</strong> 0 XPX needed — network gas is sponsored (1 XPX deducted from your trade).
@@ -944,9 +933,6 @@
             </div>
           </div>
 
-          <div v-if="isTwoHopPair" class="mb-2 px-2.5 py-1.5 rounded bg-emerald-950/50 border border-emerald-500/30 text-[11px] text-emerald-300">
-            ⚡ <strong>2-Hop Atomic:</strong> {{ orderSide === 'buy' ? 'USDT → XPX → BNB' : 'BNB → XPX → USDT' }} • Fillable: <span class="font-mono">{{ twoHopFillableBnb.toFixed(6) }} BNB</span>
-          </div>
           <div v-if="isGaslessEligible" class="mb-2 px-2.5 py-1.5 rounded bg-cyan-950/50 border border-cyan-500/35 text-[11px] text-cyan-200">
             ⚡ <strong>Gasless First-Trade:</strong> 0 XPX needed (1 XPX fee from trade).
           </div>
@@ -1604,11 +1590,6 @@ function snapToTick(val: number, tick: number): number {
 const selectedPair = ref<'XPX/USDT' | 'XPX/BNB' | 'BNB/USDT'>('XPX/USDT');
 const isBnbPair = computed(() => selectedPair.value === 'XPX/BNB');
 const isTwoHopPair = computed(() => selectedPair.value === 'BNB/USDT');
-const twoHopFillableBnb = computed(() => {
-  if (!isTwoHopPair.value) return 0;
-  const sideRows = orderSide.value === 'buy' ? asks.value : bids.value;
-  return sideRows.reduce((sum, r) => sum + (Number(r.amount) || 0), 0);
-});
 const quoteSymbol = computed(() => isBnbPair.value ? 'BNB' : 'USDT');
 const baseSymbol = computed(() => isTwoHopPair.value ? 'BNB' : 'XPX');
 const priceDecimals = computed(() => isTwoHopPair.value ? 2 : (isBnbPair.value ? 8 : 6));
