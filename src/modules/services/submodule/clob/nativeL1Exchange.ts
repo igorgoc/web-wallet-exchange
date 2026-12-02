@@ -155,6 +155,39 @@ export function buildAndSignL1TxPlan(signer: Account, txPlan: L1TxPlan): SignedT
   return signer.sign(tx, genHash);
 }
 
+export interface L1ChainTiming {
+  ok?: boolean;
+  chainHeight: number;
+  nextBlockHeight: number;
+  avgBlockTimeMs: number;
+  avgBlockTimeSec: number;
+  lastBlockAgeMs: number;
+  lastBlockAgeSec: number;
+  nextBlockInMs: number;
+  nextBlockInSec: number;
+  overtime: boolean;
+  estimatedConfirmAtMs: number;
+  measuredBlocksCount?: number;
+  source?: string;
+}
+
+export interface L1TxStatusResponse {
+  ok: boolean;
+  hash: string;
+  group: 'unconfirmed' | 'confirmed' | 'failed' | 'not_found' | 'unknown';
+  stage: 'broadcasting' | 'unconfirmed' | 'confirmed' | 'failed';
+  status: string;
+  height: number | null;
+  chainHeight?: number;
+  targetBlockHeight?: number | null;
+  avgBlockTimeSec?: number;
+  estimatedSecondsRemaining?: number;
+  estimatedConfirmAtMs?: number | null;
+  overtime?: boolean;
+  chainTiming?: L1ChainTiming | null;
+  error?: string;
+}
+
 /**
  * Broadcast a locally signed L1 Exchange transaction via backend failover endpoint.
  */
@@ -170,6 +203,7 @@ export async function announceSignedL1Tx(
   broadcastLatencyMs?: number;
   overlayLatencyMs?: number;
   nodesAttempted?: number;
+  chainTiming?: L1ChainTiming | null;
 }> {
   const res = await fetch(`${apiBase}/api/l1-exchange/announce`, {
     method: 'POST',
@@ -180,6 +214,20 @@ export async function announceSignedL1Tx(
       pair,
     }),
   });
+  return await res.json();
+}
+
+/**
+ * Query live Sirius L1 transaction confirmation status + real-time next-block countdown ETA.
+ */
+export async function fetchL1TransactionStatus(
+  apiBase: string,
+  hash: string,
+  pair?: string
+): Promise<L1TxStatusResponse> {
+  const qs = new URLSearchParams({ hash });
+  if (pair) qs.set('pair', pair);
+  const res = await fetch(`${apiBase}/api/l1-exchange/tx-status?${qs.toString()}`);
   return await res.json();
 }
 
@@ -220,6 +268,7 @@ export async function submitGaslessL1Trade(
   netSponsorProfitXpx?: number;
   bftQuorumCount?: number;
   broadcastLatencyMs?: number;
+  chainTiming?: L1ChainTiming | null;
   error?: string;
 }> {
   const res = await fetch(`${apiBase}/api/l1-exchange/gasless/submit`, {

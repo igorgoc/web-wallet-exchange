@@ -171,14 +171,14 @@
                 :class="{ active: activeTab === 'orders' }" 
                 @click="activeTab = 'orders'"
               >
-                Open Orders ({{ myOpenOrders.length }})
+                Open Orders ({{ displayedOpenOrders.length }})
               </button>
               <button 
                 class="tab-btn" 
                 :class="{ active: activeTab === 'myTrades' }" 
                 @click="activeTab = 'myTrades'"
               >
-                My Trades ({{ myTrades.length }})
+                My Trades ({{ displayedMyTrades.length }})
               </button>
             </div>
             <button 
@@ -203,13 +203,30 @@
                     <th>Price ({{ quoteSymbol }})</th>
                     <th>Amount ({{ baseSymbol }})</th>
                     <th>Filled</th>
+                    <th>Blockchain Status</th>
                     <th class="text-right">Action</th>
                   </tr>
                 </thead>
                 <tbody>
-                  <!-- Resting Native L1 Open Orders -->
-                  <tr v-for="order in myOpenOrders" :key="order.id">
-                    <td class="font-mono text-slate-400">#{{ order.id }}</td>
+                  <!-- Pending + Confirmed Resting Native L1 Open Orders -->
+                  <tr
+                    v-for="order in displayedOpenOrders"
+                    :key="order.id"
+                    :class="{ 'l1-pending-row': Boolean(order.pendingTx && order.pendingTx.stage !== 'confirmed' && order.pendingTx.stage !== 'failed') }"
+                  >
+                    <td class="font-mono text-slate-400">
+                      <a
+                        v-if="order.txHash"
+                        :href="`${explorerBaseUrl}/${order.txHash}`"
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        class="text-sky-400 hover:text-sky-300 underline"
+                        :title="`View transaction ${order.txHash} on Sirius Explorer`"
+                      >
+                        {{ shortTxHash(order.txHash) }} ↗
+                      </a>
+                      <span v-else>#{{ order.id }}</span>
+                    </td>
                     <td>{{ order.type || 'L1 Limit' }}</td>
                     <td :class="order.side === 'Buy' ? 'text-emerald-400' : 'text-rose-400'" class="font-bold">
                       {{ order.side }}
@@ -217,21 +234,66 @@
                     <td class="font-mono">{{ formatCleanPrice(order.price) }}</td>
                     <td class="font-mono">{{ formatBaseQty(order.amount) }}</td>
                     <td class="font-mono">{{ order.filled || '0%' }}</td>
-                    <td class="text-right">
-                      <button
-                        type="button"
-                        class="cancel-btn mr-1.5"
-                        style="border-color: rgba(56, 189, 248, 0.45); color: #38bdf8;"
-                        @click="prefillEditL1Order(order)"
-                        title="Modify price or size atomically in 1 single block (Remove + Add)"
+                    <td>
+                      <!-- Pending Limit Order (Unconfirmed / Confirmed / Failed) -->
+                      <span
+                        v-if="order.pendingTx"
+                        class="l1-status-pill"
+                        :class="order.pendingTx.stage === 'confirmed' ? 'pill-confirmed' : (order.pendingTx.stage === 'failed' ? 'pill-failed' : 'pill-unconfirmed')"
+                        :title="formatTxTooltip(order.pendingTx)"
                       >
-                        Edit
-                      </button>
-                      <button class="cancel-btn" @click="cancelOrder(order.id)">Cancel</button>
+                        <span v-if="order.pendingTx.stage !== 'confirmed' && order.pendingTx.stage !== 'failed'" class="l1-pulse-dot"></span>
+                        <span>{{ formatTxCountdown(order.pendingTx) }}</span>
+                      </span>
+                      <!-- Active Cancel in Flight -->
+                      <span
+                        v-else-if="order.cancelTx"
+                        class="l1-status-pill pill-unconfirmed"
+                        :title="formatTxTooltip(order.cancelTx)"
+                      >
+                        <span class="l1-pulse-dot"></span>
+                        <span>{{ formatTxCountdown(order.cancelTx) }}</span>
+                      </span>
+                      <!-- Confirmed Resting On-Chain Order -->
+                      <span
+                        v-else
+                        class="l1-status-pill pill-confirmed"
+                        :title="order.status || 'Confirmed on Sirius L1'"
+                      >
+                        <span>✓ On-Chain{{ order.confirmedHeight ? ` · #${order.confirmedHeight.toLocaleString()}` : '' }}</span>
+                      </span>
+                    </td>
+                    <td class="text-right">
+                      <template v-if="order.pendingTx">
+                        <button
+                          v-if="order.pendingTx.stage === 'failed'"
+                          type="button"
+                          class="cancel-btn"
+                          @click="dismissPendingL1Tx(order.pendingTx.txHash)"
+                        >
+                          Dismiss
+                        </button>
+                        <span v-else class="text-[11px] text-amber-300/80 font-mono">Confirming…</span>
+                      </template>
+                      <template v-else-if="order.cancelTx">
+                        <span class="text-[11px] text-amber-300/80 font-mono">Cancelling…</span>
+                      </template>
+                      <template v-else>
+                        <button
+                          type="button"
+                          class="cancel-btn mr-1.5"
+                          style="border-color: rgba(56, 189, 248, 0.45); color: #38bdf8;"
+                          @click="prefillEditL1Order(order)"
+                          title="Modify price or size atomically in 1 single block (Remove + Add)"
+                        >
+                          Edit
+                        </button>
+                        <button class="cancel-btn" @click="cancelOrder(order.id)">Cancel</button>
+                      </template>
                     </td>
                   </tr>
-                  <tr v-if="myOpenOrders.length === 0">
-                    <td colspan="7" class="empty-state">No open orders</td>
+                  <tr v-if="displayedOpenOrders.length === 0">
+                    <td colspan="8" class="empty-state">No open orders</td>
                   </tr>
                 </tbody>
               </table>
@@ -245,12 +307,17 @@
                     <th>Time</th>
                     <th>Side</th>
                     <th>Price ({{ quoteSymbol }})</th>
-                    <th>Amount (XPX)</th>
+                    <th>Amount ({{ baseSymbol }})</th>
                     <th class="text-right">Total ({{ quoteSymbol }})</th>
+                    <th class="text-right">Blockchain Status</th>
                   </tr>
                 </thead>
                 <tbody>
-                  <tr v-for="(trade, idx) in myTrades.slice(0, 15)" :key="idx">
+                  <tr
+                    v-for="(trade, idx) in displayedMyTrades.slice(0, 15)"
+                    :key="trade.txHash || idx"
+                    :class="{ 'l1-pending-row': Boolean(trade.pendingTx && trade.pendingTx.stage !== 'confirmed' && trade.pendingTx.stage !== 'failed') }"
+                  >
                     <td class="text-slate-400 font-mono">{{ trade.time }}</td>
                     <td :class="trade.side === 'buy' ? 'text-emerald-400' : 'text-rose-400'" class="font-bold uppercase">
                       {{ trade.side }}
@@ -258,9 +325,42 @@
                     <td class="font-mono">{{ formatCleanPrice(trade.price) }}</td>
                     <td class="font-mono">{{ formatBaseQty(trade.amount) }}</td>
                     <td class="font-mono text-right">{{ formatCleanTotal(trade.price * trade.amount) }}</td>
+                    <td class="text-right">
+                      <span
+                        v-if="trade.pendingTx"
+                        class="l1-status-pill"
+                        :class="trade.pendingTx.stage === 'confirmed' ? 'pill-confirmed' : (trade.pendingTx.stage === 'failed' ? 'pill-failed' : 'pill-unconfirmed')"
+                        :title="formatTxTooltip(trade.pendingTx)"
+                      >
+                        <span v-if="trade.pendingTx.stage !== 'confirmed' && trade.pendingTx.stage !== 'failed'" class="l1-pulse-dot"></span>
+                        <span>{{ formatTxCountdown(trade.pendingTx) }}</span>
+                      </span>
+                      <a
+                        v-else-if="trade.txHash"
+                        :href="`${explorerBaseUrl}/${trade.txHash}`"
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        class="l1-status-pill pill-confirmed hover:underline"
+                        :title="`Confirmed on Sirius L1 • View ${trade.txHash}`"
+                      >
+                        <span>✓ Confirmed{{ trade.blockHeight ? ` · #${trade.blockHeight.toLocaleString()}` : '' }} ↗</span>
+                      </a>
+                      <span v-else class="l1-status-pill pill-confirmed">
+                        <span>✓ Confirmed</span>
+                      </span>
+                      <button
+                        v-if="trade.pendingTx && trade.pendingTx.stage === 'failed'"
+                        type="button"
+                        class="ml-1.5 text-[11px] text-slate-400 hover:text-slate-200"
+                        @click="dismissPendingL1Tx(trade.pendingTx.txHash)"
+                        title="Dismiss failed transaction"
+                      >
+                        ✕
+                      </button>
+                    </td>
                   </tr>
-                  <tr v-if="myTrades.length === 0">
-                    <td colspan="5" class="empty-state">No personal trades executed yet</td>
+                  <tr v-if="displayedMyTrades.length === 0">
+                    <td colspan="6" class="empty-state">No personal trades executed yet</td>
                   </tr>
                 </tbody>
               </table>
@@ -949,23 +1049,47 @@
         <div class="mobile-open-orders-card mt-3">
           <div class="flex justify-between items-center px-3 py-2 border-b border-[#14221c]">
             <span class="text-xs font-bold text-slate-200">
-              Open Orders ({{ myOpenOrders.length }})
+              Open Orders ({{ displayedOpenOrders.length }})
             </span>
             <button type="button" class="text-xs text-emerald-400 hover:underline" @click="mobileTradeTab = 'orders'; activeTab = 'orders'">
-              View All ({{ myOpenOrders.length }}) →
+              View All ({{ displayedOpenOrders.length }}) →
             </button>
           </div>
-          <div v-if="myOpenOrders.length > 0" class="divide-y divide-slate-800/40">
-            <div v-for="order in myOpenOrders.slice(0, 2)" :key="order.id" class="px-3 py-2 flex justify-between items-center text-xs">
-              <div>
-                <span :class="order.side === 'Buy' ? 'text-emerald-400 font-bold' : 'text-rose-400 font-bold'">{{ order.side }}</span>
-                <span class="ml-1 text-slate-200 font-mono">{{ formatBaseQty(order.amount) }} {{ baseSymbol }}</span>
-                <span class="text-slate-400 ml-1 font-mono">@ {{ formatCleanPrice(order.price) }}</span>
+          <div v-if="displayedOpenOrders.length > 0" class="divide-y divide-slate-800/40">
+            <div v-for="order in displayedOpenOrders.slice(0, 2)" :key="order.id" class="px-3 py-2 flex justify-between items-center text-xs gap-2">
+              <div class="min-w-0">
+                <div>
+                  <span :class="order.side === 'Buy' ? 'text-emerald-400 font-bold' : 'text-rose-400 font-bold'">{{ order.side }}</span>
+                  <span class="ml-1 text-slate-200 font-mono">{{ formatBaseQty(order.amount) }} {{ baseSymbol }}</span>
+                  <span class="text-slate-400 ml-1 font-mono">@ {{ formatCleanPrice(order.price) }}</span>
+                </div>
+                <div class="mt-0.5">
+                  <span
+                    v-if="order.pendingTx"
+                    class="l1-status-pill text-[10px]"
+                    :class="order.pendingTx.stage === 'confirmed' ? 'pill-confirmed' : (order.pendingTx.stage === 'failed' ? 'pill-failed' : 'pill-unconfirmed')"
+                  >
+                    <span v-if="order.pendingTx.stage !== 'confirmed' && order.pendingTx.stage !== 'failed'" class="l1-pulse-dot"></span>
+                    <span>{{ formatTxCountdown(order.pendingTx) }}</span>
+                  </span>
+                  <span v-else-if="order.cancelTx" class="l1-status-pill pill-unconfirmed text-[10px]">
+                    <span class="l1-pulse-dot"></span>
+                    <span>{{ formatTxCountdown(order.cancelTx) }}</span>
+                  </span>
+                  <span v-else class="l1-status-pill pill-confirmed text-[10px]">✓ On-Chain</span>
+                </div>
               </div>
-              <button type="button" class="cancel-btn text-[10px] py-1 px-3" @click="cancelOrder(order.id)">Cancel</button>
+              <button
+                v-if="!order.pendingTx && !order.cancelTx"
+                type="button"
+                class="cancel-btn text-[10px] py-1 px-3"
+                @click="cancelOrder(order.id)"
+              >
+                Cancel
+              </button>
             </div>
           </div>
-          <div v-if="myOpenOrders.length === 0" class="text-center py-3 text-xs text-slate-500">
+          <div v-if="displayedOpenOrders.length === 0" class="text-center py-3 text-xs text-slate-500">
             No open orders
           </div>
         </div>
@@ -1038,7 +1162,7 @@
                 :class="{ active: activeTab === 'orders' }" 
                 @click="activeTab = 'orders'"
               >
-                Open Orders ({{ myOpenOrders.length }})
+                Open Orders ({{ displayedOpenOrders.length }})
               </button>
               <button 
                 type="button"
@@ -1046,7 +1170,7 @@
                 :class="{ active: activeTab === 'myTrades' }" 
                 @click="activeTab = 'myTrades'"
               >
-                My Trades ({{ myTrades.length }})
+                My Trades ({{ displayedMyTrades.length }})
               </button>
             </div>
             <button 
@@ -1063,17 +1187,29 @@
           <div class="tab-content">
             <!-- Open Orders Cards -->
             <div v-if="activeTab === 'orders'" class="table-container">
-              <div v-if="myOpenOrders.length === 0" class="empty-state py-12">
+              <div v-if="displayedOpenOrders.length === 0" class="empty-state py-12">
                 <p class="text-slate-400">No open orders</p>
               </div>
               <div v-else class="mobile-order-cards">
-                <!-- Resting Native L1 Open Orders Cards -->
-                <div v-for="order in myOpenOrders" :key="order.id" class="mobile-order-card">
+                <!-- Pending + Confirmed Resting Native L1 Open Orders Cards -->
+                <div v-for="order in displayedOpenOrders" :key="order.id" class="mobile-order-card">
                   <div class="mobile-order-card-header">
                     <span :class="order.side === 'Buy' ? 'text-emerald-400' : 'text-rose-400'" class="font-bold text-sm">
                       {{ order.side }} {{ selectedPair.split('/')[0] }}
                     </span>
-                    <span class="text-slate-400 text-xs font-mono">#{{ order.id }}</span>
+                    <span
+                      v-if="order.pendingTx"
+                      class="l1-status-pill"
+                      :class="order.pendingTx.stage === 'confirmed' ? 'pill-confirmed' : (order.pendingTx.stage === 'failed' ? 'pill-failed' : 'pill-unconfirmed')"
+                    >
+                      <span v-if="order.pendingTx.stage !== 'confirmed' && order.pendingTx.stage !== 'failed'" class="l1-pulse-dot"></span>
+                      <span>{{ formatTxCountdown(order.pendingTx) }}</span>
+                    </span>
+                    <span v-else-if="order.cancelTx" class="l1-status-pill pill-unconfirmed">
+                      <span class="l1-pulse-dot"></span>
+                      <span>{{ formatTxCountdown(order.cancelTx) }}</span>
+                    </span>
+                    <span v-else class="l1-status-pill pill-confirmed">✓ On-Chain</span>
                   </div>
                   <div class="mobile-order-card-body">
                     <div class="mobile-order-field">
@@ -1090,7 +1226,20 @@
                     </div>
                   </div>
                   <div class="mobile-order-card-footer mt-2">
-                    <button type="button" class="cancel-btn mobile-cancel-btn" @click="cancelOrder(order.id)">
+                    <button
+                      v-if="order.pendingTx && order.pendingTx.stage === 'failed'"
+                      type="button"
+                      class="cancel-btn mobile-cancel-btn"
+                      @click="dismissPendingL1Tx(order.pendingTx.txHash)"
+                    >
+                      Dismiss
+                    </button>
+                    <button
+                      v-else-if="!order.pendingTx && !order.cancelTx"
+                      type="button"
+                      class="cancel-btn mobile-cancel-btn"
+                      @click="cancelOrder(order.id)"
+                    >
                       Cancel Order
                     </button>
                   </div>
@@ -1100,11 +1249,11 @@
 
             <!-- My Trades Cards -->
             <div v-if="activeTab === 'myTrades'" class="table-container">
-              <div v-if="myTrades.length === 0" class="empty-state py-12">
+              <div v-if="displayedMyTrades.length === 0" class="empty-state py-12">
                 <p class="text-slate-400">No personal trades executed yet</p>
               </div>
               <div v-else class="mobile-trade-cards">
-                <div v-for="(trade, idx) in myTrades" :key="idx" class="mobile-trade-card">
+                <div v-for="(trade, idx) in displayedMyTrades" :key="trade.txHash || idx" class="mobile-trade-card">
                   <div class="flex justify-between items-center text-xs">
                     <span :class="trade.side === 'buy' ? 'text-emerald-400' : 'text-rose-400'" class="font-bold uppercase">
                       {{ trade.side }}
@@ -1115,8 +1264,21 @@
                     <span class="text-slate-300 font-mono">{{ formatCleanPrice(trade.price) }} {{ quoteSymbol }}</span>
                     <span class="text-slate-200 font-mono">{{ formatBaseQty(trade.amount) }} {{ baseSymbol }}</span>
                   </div>
-                  <div class="text-right text-[11px] text-slate-400 font-mono mt-1">
-                    Total: {{ formatCleanTotal(trade.price * trade.amount) }} {{ quoteSymbol }}
+                  <div class="flex justify-between items-center text-[11px] mt-1.5">
+                    <span
+                      v-if="trade.pendingTx"
+                      class="l1-status-pill"
+                      :class="trade.pendingTx.stage === 'confirmed' ? 'pill-confirmed' : (trade.pendingTx.stage === 'failed' ? 'pill-failed' : 'pill-unconfirmed')"
+                    >
+                      <span v-if="trade.pendingTx.stage !== 'confirmed' && trade.pendingTx.stage !== 'failed'" class="l1-pulse-dot"></span>
+                      <span>{{ formatTxCountdown(trade.pendingTx) }}</span>
+                    </span>
+                    <span v-else class="l1-status-pill pill-confirmed">
+                      ✓ Confirmed{{ trade.blockHeight ? ` · #${trade.blockHeight.toLocaleString()}` : '' }}
+                    </span>
+                    <span class="text-slate-400 font-mono">
+                      Total: {{ formatCleanTotal(trade.price * trade.amount) }} {{ quoteSymbol }}
+                    </span>
                   </div>
                 </div>
               </div>
@@ -1265,6 +1427,8 @@ import {
   announceSignedL1Tx,
   cosignGaslessL1Aggregate,
   submitGaslessL1Trade,
+  fetchL1TransactionStatus,
+  type L1ChainTiming,
 } from '../nativeL1Exchange';
 import {
   createChart,
@@ -1339,9 +1503,32 @@ interface TradeEntry {
   amount: number;
   side: 'buy' | 'sell';
   time: string;
+  txHash?: string;
+  blockHeight?: number | null;
   maker_pubkey?: string;
   taker_pubkey?: string;
   takerSide?: 'buy' | 'sell';
+}
+
+interface PendingL1Tx {
+  txHash: string;
+  pair: string;
+  kind: 'limit' | 'market' | 'hybrid' | 'cancel';
+  side: 'buy' | 'sell';
+  price: number;
+  amount: number;
+  filledAmount?: number;
+  restingAmount?: number;
+  createdAtMs: number;
+  confirmedAtMs?: number;
+  time: string;
+  stage: 'broadcasting' | 'unconfirmed' | 'confirmed' | 'failed';
+  statusText: string;
+  confirmedHeight: number | null;
+  targetBlockHeight: number | null;
+  estimatedConfirmAtMs: number;
+  avgBlockTimeSec: number;
+  overtime: boolean;
 }
 
 function pubKeyToHex(val: any): string {
@@ -1357,13 +1544,17 @@ function pubKeyToHex(val: any): string {
 }
 
 interface OpenOrder {
-  id: number;
+  id: number | string;
   type: string;
   side: 'Buy' | 'Sell';
   price: number;
   amount: number;
   filled: string;
   status: string;
+  txHash?: string;
+  pendingTx?: PendingL1Tx | null;
+  cancelTx?: PendingL1Tx | null;
+  confirmedHeight?: number | null;
 }
 
 interface ToastNotification {
@@ -1859,6 +2050,7 @@ watch(
       onChainBnb.value = 0;
       // Avoid duplicate initial fetches during setup() — onMounted() executes initial syncFromNode() cleanly
       if (prev !== undefined) {
+        loadPendingL1Txs();
         fetchOnChainBalances();
         syncFromNode();
       }
@@ -2192,9 +2384,6 @@ const myTrades = computed(() => {
   return trades.value
     .filter(t => t.maker_pubkey === myKey || t.taker_pubkey === myKey)
     .map(t => {
-      // Determine user side:
-      // If user was taker, side is takerSide.
-      // If user was maker (and not self-trade), side is inverted from takerSide.
       let userSide = t.side;
       if (t.maker_pubkey === myKey && t.taker_pubkey !== myKey) {
         userSide = t.takerSide === 'buy' ? 'sell' : 'buy';
@@ -2206,6 +2395,375 @@ const myTrades = computed(() => {
         side: userSide,
       };
     });
+});
+
+// ============================================================================
+// Live Sirius L1 Blockchain Confirmation Tracker & Real-Time Block Countdown
+// ============================================================================
+const pendingL1Txs = ref<PendingL1Tx[]>([]);
+const countdownNowMs = ref<number>(Date.now());
+let countdownTickTimer: any = null;
+let pendingTxPollTimer: any = null;
+let pendingTxPollInFlight = false;
+
+function getPendingTxStorageKey(): string {
+  const rawAddr = (activeAccount.value?.address || '').replace(/[- ]/g, '').toUpperCase();
+  return rawAddr ? `_sirius_l1_pending_txs_${rawAddr}` : '';
+}
+
+function persistPendingL1Txs() {
+  const key = getPendingTxStorageKey();
+  if (!key) return;
+  try {
+    const now = Date.now();
+    const pruned = pendingL1Txs.value.filter((tx) => {
+      if (tx.stage === 'confirmed' || tx.stage === 'failed') {
+        return now - (tx.confirmedAtMs || tx.createdAtMs) < 5 * 60 * 1000;
+      }
+      return now - tx.createdAtMs < 10 * 60 * 1000;
+    });
+    sessionStorage.setItem(key, JSON.stringify(pruned.slice(0, 25)));
+  } catch (_) {}
+}
+
+function loadPendingL1Txs() {
+  const key = getPendingTxStorageKey();
+  if (!key) {
+    pendingL1Txs.value = [];
+    stopPendingTxTimers();
+    return;
+  }
+  try {
+    const raw = sessionStorage.getItem(key);
+    if (!raw) {
+      pendingL1Txs.value = [];
+      stopPendingTxTimers();
+      return;
+    }
+    const parsed = JSON.parse(raw);
+    const now = Date.now();
+    pendingL1Txs.value = (Array.isArray(parsed) ? parsed : []).filter((tx: any) => {
+      if (!tx || !tx.txHash) return false;
+      if (tx.stage === 'confirmed' || tx.stage === 'failed') {
+        return now - Number(tx.confirmedAtMs || tx.createdAtMs || 0) < 5 * 60 * 1000;
+      }
+      return now - Number(tx.createdAtMs || 0) < 10 * 60 * 1000;
+    });
+    ensurePendingTxTimers();
+  } catch (_) {
+    pendingL1Txs.value = [];
+  }
+}
+
+function hasActiveUnconfirmedTxs(): boolean {
+  return pendingL1Txs.value.some((tx) => tx.stage === 'broadcasting' || tx.stage === 'unconfirmed');
+}
+
+function stopPendingTxTimers() {
+  if (countdownTickTimer) {
+    clearInterval(countdownTickTimer);
+    countdownTickTimer = null;
+  }
+  if (pendingTxPollTimer) {
+    clearInterval(pendingTxPollTimer);
+    pendingTxPollTimer = null;
+  }
+}
+
+function ensurePendingTxTimers() {
+  if (!hasActiveUnconfirmedTxs()) {
+    stopPendingTxTimers();
+    return;
+  }
+  if (!countdownTickTimer) {
+    countdownNowMs.value = Date.now();
+    countdownTickTimer = setInterval(() => {
+      countdownNowMs.value = Date.now();
+      if (!hasActiveUnconfirmedTxs()) {
+        stopPendingTxTimers();
+      }
+    }, 1000);
+  }
+  if (!pendingTxPollTimer) {
+    pendingTxPollTimer = setInterval(() => {
+      pollPendingL1Txs().catch(() => {});
+    }, 2500);
+  }
+}
+
+function registerPendingL1Tx(params: {
+  txHash: string;
+  pair: string;
+  kind: 'limit' | 'market' | 'hybrid' | 'cancel';
+  side: 'buy' | 'sell';
+  price: number;
+  amount: number;
+  filledAmount?: number;
+  restingAmount?: number;
+  chainTiming?: L1ChainTiming | null;
+}) {
+  const hash = String(params.txHash || '').trim().toUpperCase();
+  if (!hash) return;
+  const now = Date.now();
+  const timing = params.chainTiming || null;
+  const avgSec = timing && Number(timing.avgBlockTimeSec) > 0 ? Number(timing.avgBlockTimeSec) : 15;
+  const nextSec = timing && Number(timing.nextBlockInSec) > 0 ? Number(timing.nextBlockInSec) : Math.ceil(avgSec);
+  const estAtMs = timing && Number(timing.estimatedConfirmAtMs) > now
+    ? Number(timing.estimatedConfirmAtMs)
+    : now + nextSec * 1000;
+  const entry: PendingL1Tx = {
+    txHash: hash,
+    pair: String(params.pair || 'xpx_usdt').toLowerCase(),
+    kind: params.kind,
+    side: params.side,
+    price: Number(params.price || 0),
+    amount: Number(params.amount || 0),
+    filledAmount: params.filledAmount,
+    restingAmount: params.restingAmount,
+    createdAtMs: now,
+    time: new Date(now).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false }),
+    stage: 'unconfirmed',
+    statusText: 'Unconfirmed',
+    confirmedHeight: null,
+    targetBlockHeight: timing?.nextBlockHeight || null,
+    estimatedConfirmAtMs: estAtMs,
+    avgBlockTimeSec: avgSec,
+    overtime: Boolean(timing?.overtime),
+  };
+
+  pendingL1Txs.value = [entry, ...pendingL1Txs.value.filter((t) => t.txHash !== hash)].slice(0, 25);
+  countdownNowMs.value = now;
+  persistPendingL1Txs();
+  ensurePendingTxTimers();
+  setTimeout(() => {
+    pollPendingL1Txs().catch(() => {});
+  }, 1500);
+}
+
+function dismissPendingL1Tx(txHash: string) {
+  const clean = String(txHash || '').toUpperCase();
+  pendingL1Txs.value = pendingL1Txs.value.filter((t) => t.txHash !== clean);
+  persistPendingL1Txs();
+  if (!hasActiveUnconfirmedTxs()) stopPendingTxTimers();
+}
+
+async function pollPendingL1Txs() {
+  if (pendingTxPollInFlight || !clobApiBase.value) return;
+  const active = pendingL1Txs.value.filter((t) => t.stage === 'broadcasting' || t.stage === 'unconfirmed');
+  if (active.length === 0) {
+    stopPendingTxTimers();
+    return;
+  }
+  pendingTxPollInFlight = true;
+  let anyConfirmed = false;
+  try {
+    await Promise.all(
+      active.map(async (tx) => {
+        try {
+          const res = await fetchL1TransactionStatus(clobApiBase.value, tx.txHash, tx.pair);
+          if (!res || !res.ok) return;
+          const now = Date.now();
+          if (res.stage === 'confirmed') {
+            tx.stage = 'confirmed';
+            tx.confirmedHeight = res.height;
+            tx.confirmedAtMs = now;
+            tx.statusText = res.status || 'Confirmed';
+            tx.overtime = false;
+            anyConfirmed = true;
+            const kindLabel =
+              tx.kind === 'cancel'
+                ? 'Order Cancel Confirmed'
+                : tx.kind === 'limit'
+                  ? 'Limit Order Confirmed on Sirius L1'
+                  : 'Trade Confirmed on Sirius L1';
+            const blkTag = res.height ? ` in Block #${res.height.toLocaleString()}` : '';
+            showToast(`✅ ${kindLabel}`, `Included${blkTag}.`, 'success', 6000, tx.txHash);
+          } else if (res.stage === 'failed') {
+            tx.stage = 'failed';
+            tx.confirmedAtMs = now;
+            tx.statusText = res.status || 'Failed';
+            tx.overtime = false;
+            showToast('Sirius L1 Transaction Failed', `${res.status || 'Rejected by chain'}`, 'error', 7000, tx.txHash);
+          } else {
+            tx.stage = res.stage || 'unconfirmed';
+            tx.statusText = res.status || 'Unconfirmed';
+            if (res.avgBlockTimeSec && res.avgBlockTimeSec > 0) {
+              tx.avgBlockTimeSec = res.avgBlockTimeSec;
+            }
+            const prevTarget = tx.targetBlockHeight;
+            if (res.targetBlockHeight) {
+              tx.targetBlockHeight = res.targetBlockHeight;
+            }
+            tx.overtime = Boolean(res.overtime);
+            const serverSec = Number(res.estimatedSecondsRemaining || 0);
+            if (serverSec > 0) {
+              const serverEstAt = now + serverSec * 1000;
+              const driftMs = Math.abs(serverEstAt - tx.estimatedConfirmAtMs);
+              // Re-anchor cleanly whenever a new block starts or local countdown drifts >= 2s
+              if (prevTarget !== tx.targetBlockHeight || driftMs >= 2000 || tx.estimatedConfirmAtMs <= now) {
+                tx.estimatedConfirmAtMs = serverEstAt;
+              }
+            }
+          }
+        } catch (_) {}
+      })
+    );
+    persistPendingL1Txs();
+    if (anyConfirmed) {
+      syncFromNode().catch(() => {});
+      setTimeout(() => {
+        syncFromNode().catch(() => {});
+      }, 1500);
+    }
+    if (!hasActiveUnconfirmedTxs()) {
+      stopPendingTxTimers();
+    }
+  } finally {
+    pendingTxPollInFlight = false;
+  }
+}
+
+function getTxRemainingSec(tx: PendingL1Tx): number {
+  if (tx.stage === 'confirmed' || tx.stage === 'failed') return 0;
+  return Math.max(0, Math.ceil((tx.estimatedConfirmAtMs - countdownNowMs.value) / 1000));
+}
+
+function formatTxCountdown(tx: PendingL1Tx): string {
+  if (tx.stage === 'confirmed') {
+    return tx.confirmedHeight ? `Confirmed · #${tx.confirmedHeight.toLocaleString()}` : 'Confirmed';
+  }
+  if (tx.stage === 'failed') {
+    return `Failed (${tx.statusText})`;
+  }
+  const sec = getTxRemainingSec(tx);
+  const prefix = tx.kind === 'cancel' ? 'Cancelling' : 'Unconfirmed';
+  if (sec > 0 && !tx.overtime) {
+    return `${prefix} · ~${sec}s`;
+  }
+  return `${prefix} · Finalizing…`;
+}
+
+function formatTxTooltip(tx: PendingL1Tx): string {
+  const shortHash = tx.txHash ? `${tx.txHash.slice(0, 8)}…${tx.txHash.slice(-6)}` : '';
+  if (tx.stage === 'confirmed') {
+    return `Confirmed on Sirius L1${tx.confirmedHeight ? ` at Block #${tx.confirmedHeight.toLocaleString()}` : ''} • Tx ${shortHash}`;
+  }
+  if (tx.stage === 'failed') {
+    return `Rejected on Sirius L1: ${tx.statusText} • Tx ${shortHash}`;
+  }
+  const blk = tx.targetBlockHeight ? `Est. Block #${tx.targetBlockHeight.toLocaleString()} ` : '';
+  return `${blk}(~${tx.avgBlockTimeSec || 15}s avg Sirius L1 block time) • Tx ${shortHash}`;
+}
+
+function shortTxHash(hash?: string | null): string {
+  if (!hash) return '';
+  return `${hash.slice(0, 6)}…${hash.slice(-4)}`;
+}
+
+// Unified Open Orders list: live unconfirmed/confirming limit orders + confirmed resting L1 orders (zero duplication)
+const displayedOpenOrders = computed<OpenOrder[]>(() => {
+  const activePairParam = (selectedPair.value || 'XPX/USDT').toLowerCase().replace('/', '_');
+  const now = countdownNowMs.value;
+
+  const activeCancelsBySide = new Map<'Buy' | 'Sell', PendingL1Tx>();
+  for (const tx of pendingL1Txs.value) {
+    if (tx.pair === activePairParam && tx.kind === 'cancel' && (tx.stage === 'broadcasting' || tx.stage === 'unconfirmed')) {
+      const sideKey: 'Buy' | 'Sell' = tx.side === 'sell' ? 'Sell' : 'Buy';
+      if (!activeCancelsBySide.has(sideKey)) activeCancelsBySide.set(sideKey, tx);
+    }
+  }
+
+  const confirmedOrders: OpenOrder[] = myOpenOrders.value.map((ord) => {
+    const cancelTx = activeCancelsBySide.get(ord.side) || null;
+    // Match most recent confirmed limit tx on this side to surface its block height badge
+    const recentConfirm = pendingL1Txs.value.find(
+      (tx) =>
+        tx.pair === activePairParam &&
+        (tx.kind === 'limit' || tx.kind === 'hybrid') &&
+        tx.stage === 'confirmed' &&
+        (tx.side === 'sell' ? 'Sell' : 'Buy') === ord.side
+    );
+    return {
+      ...ord,
+      cancelTx,
+      txHash: recentConfirm?.txHash || ord.txHash,
+      confirmedHeight: recentConfirm?.confirmedHeight || null,
+    };
+  });
+
+  const confirmedSides = new Set(confirmedOrders.map((o) => o.side));
+  const pendingRows: OpenOrder[] = [];
+
+  for (const tx of pendingL1Txs.value) {
+    if (tx.pair !== activePairParam) continue;
+    if (tx.kind !== 'limit' && tx.kind !== 'hybrid') continue;
+    const restingAmt = tx.kind === 'hybrid' ? Number(tx.restingAmount || 0) : Number(tx.amount || 0);
+    if (!(restingAmt > 0)) continue;
+    const sideLabel: 'Buy' | 'Sell' = tx.side === 'sell' ? 'Sell' : 'Buy';
+
+    if (tx.stage === 'confirmed') {
+      // Once the confirmed resting order appears in myOpenOrders (or >12s elapsed), hand off seamlessly
+      if (confirmedSides.has(sideLabel)) continue;
+      if (now - Number(tx.confirmedAtMs || tx.createdAtMs) > 12000) continue;
+    }
+
+    pendingRows.push({
+      id: `tx-${tx.txHash.slice(0, 8)}`,
+      type: tx.kind === 'hybrid' ? 'L1 Limit (Rest)' : 'L1 Limit',
+      side: sideLabel,
+      price: tx.price,
+      amount: restingAmt,
+      filled: tx.kind === 'hybrid' && tx.filledAmount && tx.amount
+        ? `${Math.min(99, Math.round((tx.filledAmount / tx.amount) * 100))}%`
+        : '0%',
+      status: formatTxCountdown(tx),
+      txHash: tx.txHash,
+      pendingTx: tx,
+      confirmedHeight: tx.confirmedHeight,
+    });
+  }
+
+  return [...pendingRows, ...confirmedOrders];
+});
+
+interface DisplayedMyTrade extends TradeEntry {
+  pendingTx?: PendingL1Tx | null;
+}
+
+// Unified My Trades list: immediate unconfirmed Market/Crossing trades with live countdown + confirmed L1 trades (deduplicated by txHash)
+const displayedMyTrades = computed<DisplayedMyTrade[]>(() => {
+  const activePairParam = (selectedPair.value || 'XPX/USDT').toLowerCase().replace('/', '_');
+  const confirmedHashes = new Set<string>();
+  const confirmedRows: DisplayedMyTrade[] = myTrades.value.map((t) => {
+    const h = String(t.txHash || '').toUpperCase();
+    if (h) confirmedHashes.add(h);
+    return {
+      ...t,
+      pendingTx: null,
+    };
+  });
+
+  const pendingRows: DisplayedMyTrade[] = [];
+  for (const tx of pendingL1Txs.value) {
+    if (tx.pair !== activePairParam) continue;
+    if (tx.kind !== 'market' && tx.kind !== 'hybrid') continue;
+    const tradeAmt = tx.kind === 'hybrid' ? Number(tx.filledAmount || 0) : Number(tx.amount || 0);
+    if (!(tradeAmt > 0)) continue;
+    // Once indexed on-chain trade with the exact same txHash arrives, deduplicate seamlessly!
+    if (confirmedHashes.has(tx.txHash.toUpperCase())) continue;
+
+    pendingRows.push({
+      price: tx.price,
+      amount: tradeAmt,
+      side: tx.side,
+      time: tx.time,
+      txHash: tx.txHash,
+      blockHeight: tx.confirmedHeight,
+      pendingTx: tx,
+    });
+  }
+
+  return [...pendingRows, ...confirmedRows];
 });
 
 function calcDepth(amount: number, maxDepth: number) {
@@ -2257,7 +2815,7 @@ const walletPassword = ref<string>('');
 const passwordError = ref<string>('');
 const showPasswordModal = ref<boolean>(false);
 const pendingAction = ref<string | null>(null);
-const pendingOrderId = ref<number | null>(null);
+const pendingOrderId = ref<number | string | null>(null);
 
 // 20-minute Inactivity Session Timeout (1,200,000 ms) across all networks
 const PASSWORD_EXPIRY_MS = 20 * 60 * 1000;
@@ -2555,9 +3113,24 @@ async function submitOrder() {
         );
         if (subRes.ok) {
           const latTag = subRes.broadcastLatencyMs ? ` [${subRes.broadcastLatencyMs}ms]` : '';
+          const estSec = subRes.chainTiming?.nextBlockInSec;
+          const etaTag = estSec ? ` · Est. ~${estSec}s` : '';
+          const filledQty = Math.round(Number(gQuote.netReceivedXpxFloat || currentExecAmount || 0));
+          if (subRes.hash) {
+            registerPendingL1Tx({
+              txHash: subRes.hash,
+              pair: pairParam,
+              kind: 'market',
+              side: 'buy',
+              price: Number(gQuote.avgExecutionPrice || currentExecPrice),
+              amount: filledQty,
+              chainTiming: subRes.chainTiming || null,
+            });
+            activeTab.value = 'myTrades';
+          }
           showToast(
-            '⚡ Gasless 0-XPX Trade Confirmed!',
-            `Bought ~${Math.round(Number(gQuote.netReceivedXpxFloat || 0)).toLocaleString()} net XPX with 0 XPX in wallet (1 XPX gas sponsored)${latTag}.`,
+            '⚡ Gasless 0-XPX Trade Broadcast!',
+            `Buying ~${filledQty.toLocaleString()} net XPX with 0 XPX in wallet (1 XPX gas sponsored)${latTag}${etaTag}.`,
             'success',
             8000,
             subRes.hash
@@ -2597,15 +3170,48 @@ async function submitOrder() {
         const willPost = Boolean(quote.summary?.willPostRemainder);
         const willReplace = Boolean(quote.summary?.willReplaceExisting);
         const latTag = annRes.broadcastLatencyMs ? ` [${annRes.broadcastLatencyMs}ms]` : '';
+        const estSec = annRes.chainTiming?.nextBlockInSec;
+        const etaTag = estSec ? ` (~${estSec}s)` : '';
+
+        // Register live Sirius L1 confirmation tracker & countdown for Open Orders / My Trades
+        const filledBase = Number(quote.summary?.filledBaseFloat ?? (legsCount > 0 ? currentExecAmount : 0));
+        const restingBase = Number(quote.summary?.unfilledBaseFloat ?? (willPost ? currentExecAmount : 0));
+        const fillPrice = Number(quote.summary?.avgPriceFloat || quote.summary?.effectivePriceFloat || currentExecPrice);
+        const txKind: 'limit' | 'market' | 'hybrid' =
+          legsCount > 0 && willPost && restingBase > 0 && filledBase > 0
+            ? 'hybrid'
+            : legsCount > 0 || quote.is2Hop || l1OrderType === 'MARKET'
+              ? 'market'
+              : 'limit';
+
+        registerPendingL1Tx({
+          txHash: signedTx.hash,
+          pair: pairParam,
+          kind: txKind,
+          side: orderSide.value,
+          price: txKind === 'market' ? fillPrice : currentExecPrice,
+          amount: currentExecAmount,
+          filledAmount: txKind === 'hybrid' ? filledBase : (txKind === 'market' ? (filledBase || currentExecAmount) : 0),
+          restingAmount: txKind === 'hybrid' ? restingBase : (txKind === 'limit' ? (restingBase || currentExecAmount) : 0),
+          chainTiming: annRes.chainTiming || null,
+        });
+
+        // Surface the live countdown immediately in the right tab
+        if (txKind === 'market') {
+          activeTab.value = 'myTrades';
+        } else {
+          activeTab.value = 'orders';
+        }
+
         const desc = quote.is2Hop
-          ? `2-Hop Atomic Swap (${quote.route}) matched ${legsCount} maker(s) in 1 signature & 1 block${latTag}.`
+          ? `2-Hop Atomic Swap (${quote.route}) matched ${legsCount} maker(s) — confirming on Sirius L1${etaTag}${latTag}.`
           : willReplace
-            ? `Atomically replaced your active L1 ${l1Side} order in 1 single block${latTag}.`
+            ? `Replacing your active L1 ${l1Side} order in 1 single block — confirming${etaTag}${latTag}.`
             : legsCount > 0 && willPost
-              ? `Swept ${legsCount} L1 maker(s) + posted remaining limit order in 1 block${latTag}.`
+              ? `Swept ${legsCount} L1 maker(s) + posting remaining limit order — confirming${etaTag}${latTag}.`
               : legsCount > 0
-                ? `Matched ${legsCount} L1 maker(s) atomically on Sirius L1${latTag}.`
-                : `Resting ${l1Side} limit order broadcast to Sirius L1 (visible live via mempool${latTag}).`;
+                ? `Matched ${legsCount} L1 maker(s) — confirming on Sirius L1${etaTag}${latTag}.`
+                : `Resting ${l1Side} limit order broadcast — confirming on Sirius L1${etaTag}${latTag}.`;
         showToast(quote.is2Hop ? '⚡ 2-Hop Atomic Swap Broadcast' : (willReplace ? 'Atomic L1 Order Replaced' : 'Native L1 Order Broadcast'), desc, 'success', 7000, signedTx.hash);
         orderAmount.value = 0;
         syncFromNode().catch(() => {});
@@ -2638,7 +3244,7 @@ function prefillEditL1Order(order: any) {
   );
 }
 
-async function cancelOrder(id: number) {
+async function cancelOrder(id: number | string) {
   if (!clobApiBase.value) {
     showToast('Exchange Unavailable', clobApiUnavailableReason.value || 'CLOB Gateway endpoint is not configured for this network.', 'error');
     return;
@@ -2680,8 +3286,17 @@ async function cancelOrder(id: number) {
       const signedCancel = buildAndSignL1TxPlan(signer, plan.txPlan);
       const annRes = await announceSignedL1Tx(clobApiBase.value, signedCancel, pairParam);
       if (annRes.ok) {
-        myOpenOrders.value = myOpenOrders.value.filter((o) => String(o.id) !== String(id));
-        showToast('L1 Cancel Broadcast', `RemoveExchangeOffer sent to Sirius L1 (~15s refund to Main Wallet).`, 'info', 6000, signedCancel.hash);
+        const estSec = annRes.chainTiming?.nextBlockInSec || 15;
+        registerPendingL1Tx({
+          txHash: signedCancel.hash,
+          pair: pairParam,
+          kind: 'cancel',
+          side: sideStr === 'SELL' ? 'sell' : 'buy',
+          price: Number(targetOrd?.price || 0),
+          amount: Number(targetOrd?.amount || 0),
+          chainTiming: annRes.chainTiming || null,
+        });
+        showToast('L1 Cancel Broadcast', `RemoveExchangeOffer sent to Sirius L1 (~${estSec}s refund to Main Wallet).`, 'info', 6000, signedCancel.hash);
         setTimeout(() => { syncFromNode().catch(() => {}); }, 2500);
       } else {
         showToast('L1 Cancel Failed', annRes.error || 'Broadcast failed', 'error');
@@ -3153,6 +3768,8 @@ function applyTradesPayload(tradeData: any[], pairParam: string) {
     const time = localTimeFromTs || tradeTimestampMap.get(tradeKey) || '';
     const makerPub = pubKeyToHex(t.maker_pubkey);
     const takerPub = pubKeyToHex(t.taker_pubkey);
+    const txHash = t.txHash ? String(t.txHash).toUpperCase() : undefined;
+    const blockHeight = t.blockHeight ? Number(t.blockHeight) : null;
     return {
       price,
       amount,
@@ -3160,6 +3777,8 @@ function applyTradesPayload(tradeData: any[], pairParam: string) {
       takerSide: side,
       maker_pubkey: makerPub,
       taker_pubkey: takerPub,
+      txHash,
+      blockHeight,
       time
     };
   });
@@ -3414,6 +4033,7 @@ onMounted(async () => {
   nextTick(() => {
     initTradingViewChart();
   });
+  loadPendingL1Txs();
   fetchClobConfig();
   await syncFromNode();
 
@@ -3428,6 +4048,7 @@ onMounted(async () => {
 });
 
 onUnmounted(() => {
+  stopPendingTxTimers();
   disconnectClobWs();
   clearChartOrderLines();
   if (flashClearTimer) {
@@ -5388,5 +6009,61 @@ onUnmounted(() => {
 .settle-now-btn:disabled {
   opacity: 0.6;
   cursor: not-allowed;
+}
+
+/* Live Sirius L1 Blockchain Confirmation Status Pills */
+.l1-pending-row {
+  background: rgba(245, 158, 11, 0.06);
+}
+
+.l1-status-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 8px;
+  border-radius: 9999px;
+  font-size: 11px;
+  font-weight: 600;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  white-space: nowrap;
+  text-decoration: none;
+}
+
+.l1-status-pill.pill-unconfirmed {
+  background: rgba(245, 158, 11, 0.14);
+  border: 1px solid rgba(245, 158, 11, 0.42);
+  color: #fcd34d;
+}
+
+.l1-status-pill.pill-confirmed {
+  background: rgba(16, 185, 129, 0.12);
+  border: 1px solid rgba(16, 185, 129, 0.35);
+  color: #34d399;
+}
+
+.l1-status-pill.pill-failed {
+  background: rgba(244, 63, 94, 0.14);
+  border: 1px solid rgba(244, 63, 94, 0.45);
+  color: #fda4af;
+}
+
+.l1-pulse-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 9999px;
+  background: #fbbf24;
+  box-shadow: 0 0 6px rgba(251, 191, 36, 0.8);
+  animation: l1Pulse 1.2s ease-in-out infinite;
+}
+
+@keyframes l1Pulse {
+  0%, 100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 0.35;
+    transform: scale(0.75);
+  }
 }
 </style>
