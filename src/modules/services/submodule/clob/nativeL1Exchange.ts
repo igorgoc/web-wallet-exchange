@@ -62,8 +62,10 @@ export interface L1TxPlan {
 function uint64FromDecimalStr(val: string | number): UInt64 {
   const s = String(val ?? '0').trim();
   const bi = BigInt(/^\d+$/.test(s) ? s : '0');
-  const low = Number(bi & 0xffffffffn);
-  const high = Number((bi >> 32n) & 0xffffffffn);
+  const mask = BigInt(0xffffffff);
+  const shift = BigInt(32);
+  const low = Number(bi & mask);
+  const high = Number((bi >> shift) & mask);
   return new UInt64([low, high]);
 }
 

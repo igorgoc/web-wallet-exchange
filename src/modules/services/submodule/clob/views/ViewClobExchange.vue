@@ -529,7 +529,7 @@
             class="mb-2 px-2.5 py-1.5 rounded text-[11px] font-medium"
             :class="fatFingerCheck.severity === 'block' ? 'bg-rose-950/70 border border-rose-500/50 text-rose-200' : 'bg-amber-950/60 border border-amber-500/40 text-amber-200'"
           >
-            ⚠️ <strong>Fat-Finger Guard:</strong> Price is <strong>{{ fatFingerCheck.worsePct }}%</strong> worse than Fair Price ({{ formatCleanPrice(fatFingerCheck.fairPrice) }}).
+            ⚠️ <strong>Fat-Finger Guard:</strong> Price is <strong>{{ fatFingerCheck.worsePct }}%</strong> worse than {{ fatFingerCheck.referenceLabel }} ({{ formatCleanPrice(fatFingerCheck.fairPrice) }}).
           </div>
 
           <!-- Order Summary -->
@@ -849,7 +849,7 @@
             class="mb-2 px-2.5 py-1.5 rounded text-[11px] font-medium"
             :class="fatFingerCheck.severity === 'block' ? 'bg-rose-950/70 border border-rose-500/50 text-rose-200' : 'bg-amber-950/60 border border-amber-500/40 text-amber-200'"
           >
-            ⚠️ <strong>Fat-Finger Guard:</strong> {{ fatFingerCheck.worsePct }}% worse than BFT Fair Price ({{ formatCleanPrice(fatFingerCheck.fairPrice) }}).
+            ⚠️ <strong>Fat-Finger Guard:</strong> {{ fatFingerCheck.worsePct }}% worse than {{ fatFingerCheck.referenceLabel }} ({{ formatCleanPrice(fatFingerCheck.fairPrice) }}).
           </div>
 
           <!-- Order Total / Fee Details -->
@@ -1167,26 +1167,30 @@
     </div>
 
     <!-- Pillar 1: Fair-Price Fat-Finger Protection Confirmation Modal -->
-    <div v-if="showFatFingerModal" class="modal-overlay" @click.self="showFatFingerModal = false">
+    <div v-if="showFatFingerModal" class="modal-overlay" style="z-index: 10050" @click.self="showFatFingerModal = false">
       <div class="modal-card">
         <div class="modal-header">
           <div class="modal-title">
             <span class="modal-icon">⚠️</span>
-            <span>Fat-Finger Protection</span>
+            <h3>Fat-Finger Protection</h3>
           </div>
-          <button class="modal-close" @click="showFatFingerModal = false">✕</button>
+          <button class="modal-close-btn" @click="showFatFingerModal = false">✕</button>
         </div>
         <div class="modal-body">
           <p class="text-sm text-slate-200 mb-3">
             Your <strong>{{ orderSide.toUpperCase() }} {{ selectedPair }}</strong> limit price of
             <strong class="font-mono text-amber-300">{{ formatCleanPrice(orderPrice) }} {{ quoteSymbol }}</strong>
             is <strong class="text-rose-400">{{ fatFingerCheck.worsePct }}% worse</strong> than the
-            verified Fair Price:
+            {{ fatFingerCheck.referenceLabel }}:
           </p>
           <div class="summary-box mb-3 text-xs">
-            <div class="summary-row flex justify-between">
-              <span class="text-slate-400">Verified Fair Price</span>
-              <span class="font-mono text-emerald-300 font-bold">{{ formatCleanPrice(fatFingerCheck.fairPrice) }} {{ quoteSymbol }}</span>
+            <div v-if="fatFingerCheck.bookMidPrice > 0" class="summary-row flex justify-between">
+              <span class="text-slate-400">Sirius L1 Order Book Mid</span>
+              <span class="font-mono text-emerald-300 font-bold">{{ formatCleanPrice(fatFingerCheck.bookMidPrice) }} {{ quoteSymbol }}</span>
+            </div>
+            <div v-if="fatFingerCheck.oracleFairPrice > 0" class="summary-row flex justify-between">
+              <span class="text-slate-400">Oracle Fair Price</span>
+              <span class="font-mono text-sky-300 font-bold">{{ formatCleanPrice(fatFingerCheck.oracleFairPrice) }} {{ quoteSymbol }}</span>
             </div>
             <div class="summary-row flex justify-between">
               <span class="text-slate-400">Your Limit Price</span>
@@ -1279,6 +1283,13 @@ import {
 // --- Testnet 2 & Mainnet Multi-Chain Relayer Constants (Reactive & Fail-Closed on Mainnet) ---
 const clobApiBase = computed(() => getClobApiBase(getActiveNetworkId(), activeAccount.value?.address));
 const isClobEndpointReady = computed(() => Boolean(clobApiBase.value));
+const clobApiUnavailableReason = computed(() => {
+  if (clobApiBase.value) return '';
+  if (getActiveNetworkId() === 184) {
+    return 'Mainnet Sirius L1 Exchange gateway URL is not configured yet.';
+  }
+  return 'Sirius L1 Exchange gateway endpoint is unavailable for the active network.';
+});
 const tradingMode = ref<'l1'>('l1');
 const isNativeL1Mode = computed(() => true);
 const router = useRouter();
@@ -1406,29 +1417,100 @@ const priceMin = computed(() => isTwoHopPair.value ? '0.01' : (isBnbPair.value ?
 const bftOracle = ref<{
   markPrice: number;
   indexPrice: number;
+  l1MidPrice?: number | null;
+  externalPrice?: number | null;
   quorumCount: number;
   quorumTotal: number;
   source: string;
   prices?: { xpx_usdt?: number; xpx_bnb?: number; bnb_usdt?: number };
 } | null>(null);
 const showFatFingerModal = ref<boolean>(false);
+const gaslessSponsorEnabled = ref<boolean>(false);
 
 const fatFingerCheck = computed(() => {
-  const fair = Number(bftOracle.value?.markPrice || 0);
+  const oracleFair = Number(bftOracle.value?.markPrice || 0);
+  const liveBookMid = (bids.value.length > 0 && asks.value.length > 0)
+    ? (bids.value[0].price + asks.value[0].price) / 2
+    : Number(bftOracle.value?.l1MidPrice || 0);
   const lp = Number(orderPrice.value || 0);
-  if (orderType.value !== 'Limit' || !(fair > 0) || !(lp > 0)) {
-    return { isFatFinger: false, severity: 'none' as 'none' | 'warn' | 'block', worsePct: 0, fairPrice: fair };
+  if (orderType.value !== 'Limit' || !(lp > 0) || (!(oracleFair > 0) && !(liveBookMid > 0))) {
+    return {
+      isFatFinger: false,
+      severity: 'none' as 'none' | 'warn' | 'block',
+      worsePct: 0,
+      fairPrice: liveBookMid || oracleFair,
+      referenceLabel: liveBookMid > 0 ? 'Order Book Mid' : 'Fair Price',
+      bookMidPrice: liveBookMid || 0,
+      oracleFairPrice: oracleFair || 0,
+    };
   }
-  const rawDiffPct = ((lp - fair) / fair) * 100;
-  const worsePct = orderSide.value === 'buy' ? rawDiffPct : -rawDiffPct;
-  const rounded = Number(worsePct.toFixed(2));
-  if (worsePct >= 15) {
-    return { isFatFinger: true, severity: 'block' as const, worsePct: rounded, fairPrice: fair };
+
+  const calcWorse = (refPrice: number) => {
+    const rawDiffPct = ((lp - refPrice) / refPrice) * 100;
+    return orderSide.value === 'buy' ? rawDiffPct : -rawDiffPct;
+  };
+
+  // Compare against BOTH the live Sirius L1 Order Book Midpoint and the external BFT Fair Price.
+  // An order is only flagged as a fat-finger typo if it is dangerously worse than BOTH available references
+  // (preventing false alarms when Sirius L1 trades at a spread to PancakeSwap).
+  let effectiveWorse = 0;
+  let refPrice = oracleFair;
+  let refLabel = 'Fair Price';
+
+  if (liveBookMid > 0 && oracleFair > 0) {
+    const worseVsBook = calcWorse(liveBookMid);
+    const worseVsOracle = calcWorse(oracleFair);
+    if (worseVsBook <= worseVsOracle) {
+      effectiveWorse = worseVsBook;
+      refPrice = liveBookMid;
+      refLabel = 'Order Book Mid';
+    } else {
+      effectiveWorse = worseVsOracle;
+      refPrice = oracleFair;
+      refLabel = 'Fair Price';
+    }
+  } else if (liveBookMid > 0) {
+    effectiveWorse = calcWorse(liveBookMid);
+    refPrice = liveBookMid;
+    refLabel = 'Order Book Mid';
+  } else {
+    effectiveWorse = calcWorse(oracleFair);
+    refPrice = oracleFair;
+    refLabel = 'Fair Price';
   }
-  if (worsePct >= 5) {
-    return { isFatFinger: true, severity: 'warn' as const, worsePct: rounded, fairPrice: fair };
+
+  const rounded = Number(effectiveWorse.toFixed(2));
+  if (effectiveWorse >= 15) {
+    return {
+      isFatFinger: true,
+      severity: 'block' as const,
+      worsePct: rounded,
+      fairPrice: refPrice,
+      referenceLabel: refLabel,
+      bookMidPrice: liveBookMid || 0,
+      oracleFairPrice: oracleFair || 0,
+    };
   }
-  return { isFatFinger: false, severity: 'none' as const, worsePct: rounded, fairPrice: fair };
+  if (effectiveWorse >= 5) {
+    return {
+      isFatFinger: true,
+      severity: 'warn' as const,
+      worsePct: rounded,
+      fairPrice: refPrice,
+      referenceLabel: refLabel,
+      bookMidPrice: liveBookMid || 0,
+      oracleFairPrice: oracleFair || 0,
+    };
+  }
+  return {
+    isFatFinger: false,
+    severity: 'none' as const,
+    worsePct: rounded,
+    fairPrice: refPrice,
+    referenceLabel: refLabel,
+    bookMidPrice: liveBookMid || 0,
+    oracleFairPrice: oracleFair || 0,
+  };
 });
 
 function formatPrice(p: number | string | any): string {
@@ -1484,6 +1566,7 @@ const orderSide = ref<'buy' | 'sell'>('buy');
 const orderType = ref<string>('Limit');
 const orderPrice = ref<number>(0.000076);
 const orderAmount = ref<number | string>('');
+const isSubmitting = ref<boolean>(false);
 
 const currentPrice = ref<number>(0.000076);
 const high24h = ref<number>(0.000080);
@@ -1647,9 +1730,10 @@ const totalAvailableBnb = computed(() => {
   return parseFloat(onChainBnb.value.toFixed(6));
 });
 
-// Pillar 3: Gasless "0-XPX" First-Trade Eligibility (User holds < 1 XPX and is Buying XPX with USDT/BNB)
+// Pillar 3: Gasless "0-XPX" First-Trade Eligibility (User holds < 1 XPX and is Buying XPX with USDT/BNB when sponsor is active)
 const isGaslessEligible = computed(() => {
   return Boolean(
+    gaslessSponsorEnabled.value &&
     activeAccount.value &&
     isOnChainFetched.value &&
     !isTwoHopPair.value &&
@@ -3203,6 +3287,7 @@ async function syncFromNode() {
   try {
     // Unified Sirius Native L1 Exchange Mode sync path (+ Pillar 1 BFT Fair-Price Oracle)
     if (isNativeL1Mode.value) {
+      const shouldCheckGasless = pollTickCount % 10 === 0 || !gaslessSponsorEnabled.value;
       const [
         ,
         l1DepthRes,
@@ -3211,6 +3296,7 @@ async function syncFromNode() {
         l1TickerRes,
         l1OffersRes,
         l1OracleRes,
+        l1GaslessRes,
       ] = await Promise.allSettled([
         fetchOnChainBalances(),
         fetchJsonSafe(`${clobApiBase.value}/api/l1-exchange/depth?pair=${pairParam}`),
@@ -3219,10 +3305,15 @@ async function syncFromNode() {
         fetchJsonSafe(`${clobApiBase.value}/api/l1-exchange/ticker?pair=${pairParam}`),
         pubKey ? fetchJsonSafe(`${clobApiBase.value}/api/l1-exchange/offers?account=${pubKey}&pair=${pairParam}`) : Promise.resolve({ ok: true, status: 200, data: { offers: [] } }),
         fetchJsonSafe(`${clobApiBase.value}/api/l1-exchange/oracle/verified?pair=${pairParam}`),
+        shouldCheckGasless ? fetchJsonSafe(`${clobApiBase.value}/api/l1-exchange/gasless/info`) : Promise.resolve({ ok: false, status: 0, data: null }),
       ]);
 
       if (selectedPair.value !== pairAtStart || myGen !== syncGeneration || !isNativeL1Mode.value) {
         return;
+      }
+
+      if (l1GaslessRes.status === 'fulfilled' && l1GaslessRes.value.ok && l1GaslessRes.value.data) {
+        gaslessSponsorEnabled.value = Boolean(l1GaslessRes.value.data.enabled);
       }
 
       if (l1OracleRes.status === 'fulfilled' && l1OracleRes.value.ok && l1OracleRes.value.data?.ok) {
@@ -3230,6 +3321,8 @@ async function syncFromNode() {
         bftOracle.value = {
           markPrice: Number(o.markPrice || 0),
           indexPrice: Number(o.indexPrice || 0),
+          l1MidPrice: o.l1MidPrice != null ? Number(o.l1MidPrice) : null,
+          externalPrice: o.externalPrice != null ? Number(o.externalPrice) : null,
           quorumCount: Number(o.quorumCount || 0),
           quorumTotal: Number(o.quorumTotal || 3),
           source: String(o.source || '2-of-3 BFT Oracle'),
