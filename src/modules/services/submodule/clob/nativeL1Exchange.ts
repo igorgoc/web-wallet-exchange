@@ -28,9 +28,37 @@ import {
   RemoveExchangeOffer,
   RemoveExchangeOfferTransaction,
   SignedTransaction,
+  TransactionMapping,
   TransferTransaction,
   UInt64,
 } from 'tsjs-xpx-chain-sdk';
+
+// F-01: Canonical Sirius network invariants & hard client-side signing caps (zero blind signing!)
+const CANONICAL_GEN_HASH_BY_NET: Record<number, string> = {
+  168: '56D112C98F7A7E34D1AEDC4BD01BC06CA2276DD546A93E36690B785E82439CA9', // Testnet 2
+  184: '10540AD3A1BF46B1A05D8B1CF0252BC9FB2E0B53CFD748262B0CE341CEAFEB6B', // Mainnet
+};
+const CANONICAL_XPX_MOSAIC_BY_NET: Record<number, string> = {
+  168: '13BFC518E40549D7',
+  184: '402B2F579FAEBC59',
+};
+const CLIENT_MAX_TX_FEE_ATOMIC = BigInt(2_000_000);         // Hard 2 XPX outer maxFee ceiling
+const CLIENT_MAX_GASLESS_FEE_ATOMIC = BigInt(600_000);      // Hard 0.60 XPX outer sponsor fee ceiling
+const CLIENT_MAX_GASLESS_REPAY_ATOMIC = BigInt(1_000_000);  // Hard 1 XPX max payback ceiling
+const CLIENT_MAX_UI_FEE_ATOMIC = BigInt(50_000_000);        // Hard UI fee safety cap
+const TX_TYPE_TRANSFER = 16724;
+const TX_TYPE_AGGREGATE_COMPLETE = 16705;
+const TX_TYPE_EXCHANGE_OFFER = 16989;
+
+function u64ToBigInt(u64Obj: any): bigint {
+  if (!u64Obj) return BigInt(0);
+  if (typeof u64Obj.toHex === 'function') return BigInt('0x' + u64Obj.toHex());
+  if (typeof u64Obj.compact === 'function') return BigInt(u64Obj.compact());
+  if (Array.isArray(u64Obj) && u64Obj.length === 2) {
+    return (BigInt(u64Obj[1] >>> 0) << BigInt(32)) + BigInt(u64Obj[0] >>> 0);
+  }
+  return BigInt(0);
+}
 
 export interface L1TxDescriptor {
   kind: 'EXCHANGE_OFFER' | 'ADD_EXCHANGE_OFFER' | 'REMOVE_EXCHANGE_OFFER' | 'TRANSFER_UI_FEE';
@@ -125,17 +153,55 @@ function buildSingleTransaction(desc: L1TxDescriptor, netType: NetworkType, maxF
 
 /**
  * Build and locally sign an unsigned L1 Exchange `txPlan` with the user's Main Wallet Account.
+ * F-01: Enforces strict local network, generationHash, maxFee, and UI fee checks before signing!
  */
 export function buildAndSignL1TxPlan(signer: Account, txPlan: L1TxPlan): SignedTransaction {
   if (!txPlan || !Array.isArray(txPlan.transactions) || txPlan.transactions.length === 0) {
     throw new Error('Empty L1 transaction plan');
   }
   const netType = txPlan.networkType as NetworkType;
-  const maxFee = uint64FromDecimalStr(txPlan.maxFeeAtomic || '150000');
-  const genHash = String(txPlan.generationHash || '').trim();
-  if (!genHash || genHash.length !== 64) {
-    throw new Error('Missing valid generationHash in L1 transaction plan');
+  const signerNetType = signer.address.networkType as number;
+  if (Number(netType) !== signerNetType) {
+    throw new Error(`Security refusal: txPlan networkType (${netType}) does not match active wallet network (${signerNetType})`);
   }
+
+  const genHash = String(txPlan.generationHash || '').trim().toUpperCase();
+  const expectedGenHash = CANONICAL_GEN_HASH_BY_NET[signerNetType];
+  if (!genHash || genHash.length !== 64 || (expectedGenHash && genHash !== expectedGenHash)) {
+    throw new Error('Security refusal: txPlan generationHash does not match canonical Sirius network generation hash');
+  }
+
+  const maxFeeAtomicBi = BigInt(/^\d+$/.test(String(txPlan.maxFeeAtomic || '150000')) ? String(txPlan.maxFeeAtomic || '150000') : '0');
+  if (maxFeeAtomicBi <= BigInt(0) || maxFeeAtomicBi > CLIENT_MAX_TX_FEE_ATOMIC) {
+    throw new Error(`Security refusal: txPlan maxFeeAtomic (${maxFeeAtomicBi.toString()}) exceeds local 2 XPX safety cap`);
+  }
+
+  const expectedXpxMosaic = CANONICAL_XPX_MOSAIC_BY_NET[signerNetType] || '';
+  let uiFeeCount = 0;
+  for (const desc of txPlan.transactions) {
+    if (desc.kind === 'TRANSFER_UI_FEE') {
+      uiFeeCount += 1;
+      if (uiFeeCount > 1) {
+        throw new Error('Security refusal: multiple TRANSFER_UI_FEE instructions in one txPlan');
+      }
+      const mHex = String(desc.mosaicId || '').trim().toUpperCase();
+      if (expectedXpxMosaic && mHex !== expectedXpxMosaic) {
+        throw new Error(`Security refusal: TRANSFER_UI_FEE attempted to transfer non-XPX mosaic (${mHex})`);
+      }
+      const feeAmtBi = BigInt(/^\d+$/.test(String(desc.amountAtomic || '0')) ? String(desc.amountAtomic || '0') : '0');
+      if (feeAmtBi <= BigInt(0) || feeAmtBi > CLIENT_MAX_UI_FEE_ATOMIC) {
+        throw new Error(`Security refusal: TRANSFER_UI_FEE amount (${feeAmtBi.toString()}) out of safe bounds`);
+      }
+    } else if (
+      desc.kind !== 'EXCHANGE_OFFER' &&
+      desc.kind !== 'ADD_EXCHANGE_OFFER' &&
+      desc.kind !== 'REMOVE_EXCHANGE_OFFER'
+    ) {
+      throw new Error(`Security refusal: unexpected L1 transaction kind ${(desc as any).kind}`);
+    }
+  }
+
+  const maxFee = uint64FromDecimalStr(maxFeeAtomicBi.toString());
 
   let tx: any;
   if (txPlan.transactions.length === 1) {
@@ -232,20 +298,99 @@ export async function fetchL1TransactionStatus(
 }
 
 /**
- * Pillar 3: Cosign a Gasless "0-XPX" First-Trade AggregateCompleteTransaction locally in-browser.
- * The FeeSponsorAccount signed the outer envelope & pays the Sirius L1 gas fee;
- * the user's Main Wallet cosigns to authorize the atomic [USDT/BNB -> XPX swap + 0.25 XPX payback].
+ * Pillar 3: Verify & Cosign a Gasless "0-XPX" First-Trade AggregateCompleteTransaction locally in-browser.
+ * F-01: Decodes the raw Catapult binary locally and enforces EVERY non-custodial safety invariant
+ * BEFORE signing (eliminating blind cosigning even if the backend/CDN were compromised!).
  */
 export function cosignGaslessL1Aggregate(
   signer: Account,
   aggregatePayloadHex: string,
-  generationHash: string
+  generationHash: string,
+  expectedSponsorAddress?: string | null
 ): { parentHash: string; signer: string; signature: string } {
-  const cosig = CosignatureTransaction.signTransactionPayload(
-    signer,
-    String(aggregatePayloadHex || '').trim().toUpperCase(),
-    String(generationHash || '').trim().toUpperCase()
-  );
+  const cleanPayload = String(aggregatePayloadHex || '').trim().toUpperCase();
+  const cleanGenHash = String(generationHash || '').trim().toUpperCase();
+  const signerNetType = signer.address.networkType as number;
+  const expectedGenHash = CANONICAL_GEN_HASH_BY_NET[signerNetType];
+  if (!cleanGenHash || cleanGenHash.length !== 64 || (expectedGenHash && cleanGenHash !== expectedGenHash)) {
+    throw new Error('Security refusal: gasless generationHash does not match active Sirius network');
+  }
+
+  // Decode actual Catapult binary locally before cosigning
+  let decoded: any;
+  try {
+    decoded = TransactionMapping.createFromPayload(cleanPayload);
+  } catch (e: any) {
+    throw new Error(`Security refusal: unable to decode gasless Catapult payload locally (${e?.message || 'invalid binary'})`);
+  }
+  if (!decoded || decoded.type !== TX_TYPE_AGGREGATE_COMPLETE) {
+    throw new Error('Security refusal: gasless payload is not an AggregateCompleteTransaction');
+  }
+
+  const outerMaxFee = u64ToBigInt(decoded.maxFee);
+  if (outerMaxFee <= BigInt(0) || outerMaxFee > CLIENT_MAX_GASLESS_FEE_ATOMIC) {
+    throw new Error(`Security refusal: gasless outer maxFee (${outerMaxFee.toString()}) exceeds 0.60 XPX cap`);
+  }
+
+  const inners: any[] = Array.isArray(decoded.innerTransactions) ? decoded.innerTransactions : [];
+  if (inners.length !== 3) {
+    throw new Error(`Security refusal: expected exactly 3 inner transactions in gasless bundle, got ${inners.length}`);
+  }
+
+  const myPub = signer.publicKey.toUpperCase();
+  const [anchorTx, swapTx, repayTx] = inners;
+
+  // Inner[0]: Sponsor 0-mosaic anchor (must NOT be signed by user, must transfer 0 mosaics)
+  const anchorSigner = String(anchorTx?.signer?.publicKey || '').toUpperCase();
+  if (anchorTx.type !== TX_TYPE_TRANSFER || !anchorSigner || anchorSigner === myPub) {
+    throw new Error('Security refusal: invalid gasless sponsor anchor transaction');
+  }
+  if (Array.isArray(anchorTx.mosaics) && anchorTx.mosaics.length > 0) {
+    throw new Error('Security refusal: gasless sponsor anchor must contain zero mosaics');
+  }
+
+  // Inner[1]: User ExchangeOfferTransaction strictly BUYING XPX (Catapult BUY_OFFER = 1)
+  const swapSigner = String(swapTx?.signer?.publicKey || '').toUpperCase();
+  if (swapTx.type !== TX_TYPE_EXCHANGE_OFFER || swapSigner !== myPub) {
+    throw new Error('Security refusal: gasless Inner[1] is not user ExchangeOfferTransaction');
+  }
+  const offers: any[] = Array.isArray(swapTx.offers) ? swapTx.offers : [];
+  if (offers.length === 0) {
+    throw new Error('Security refusal: gasless ExchangeOffer contains no legs');
+  }
+  for (const o of offers) {
+    if (Number(o.type) !== ExchangeOfferType.BUY_OFFER || u64ToBigInt(o.cost) <= BigInt(0)) {
+      throw new Error('Security refusal: gasless swap must exclusively buy XPX (BUY_OFFER)');
+    }
+  }
+
+  // Inner[2]: User TransferTransaction repaying <= 1 XPX ONLY to Sponsor
+  const repaySigner = String(repayTx?.signer?.publicKey || '').toUpperCase();
+  if (repayTx.type !== TX_TYPE_TRANSFER || repaySigner !== myPub) {
+    throw new Error('Security refusal: gasless Inner[2] is not user XPX payback TransferTransaction');
+  }
+  const repayMosaics: any[] = Array.isArray(repayTx.mosaics) ? repayTx.mosaics : [];
+  if (repayMosaics.length !== 1) {
+    throw new Error(`Security refusal: gasless payback must transfer exactly 1 mosaic (XPX), got ${repayMosaics.length}`);
+  }
+  const expectedXpxMosaic = CANONICAL_XPX_MOSAIC_BY_NET[signerNetType] || '';
+  const repayMosaicHex = repayMosaics[0]?.id?.toHex ? repayMosaics[0].id.toHex().toUpperCase() : '';
+  if (expectedXpxMosaic && repayMosaicHex !== expectedXpxMosaic) {
+    throw new Error(`Security refusal: gasless payback attempted to send non-XPX mosaic (${repayMosaicHex})`);
+  }
+  const repayAmt = u64ToBigInt(repayMosaics[0].amount);
+  if (repayAmt <= BigInt(0) || repayAmt > CLIENT_MAX_GASLESS_REPAY_ATOMIC) {
+    throw new Error(`Security refusal: gasless payback (${repayAmt.toString()}) exceeds 1 XPX cap`);
+  }
+  if (expectedSponsorAddress) {
+    const cleanExpected = expectedSponsorAddress.replace(/[- ]/g, '').toUpperCase();
+    const actualRecipient = repayTx.recipient?.plain ? repayTx.recipient.plain().replace(/[- ]/g, '').toUpperCase() : '';
+    if (actualRecipient !== cleanExpected) {
+      throw new Error('Security refusal: gasless payback recipient does not match quoted Sponsor address');
+    }
+  }
+
+  const cosig = CosignatureTransaction.signTransactionPayload(signer, cleanPayload, cleanGenHash);
   return {
     parentHash: String(cosig.parentHash || '').toUpperCase(),
     signer: String(cosig.signer || signer.publicKey || '').toUpperCase(),

@@ -2953,7 +2953,8 @@ function unlockTradingSession() {
 
     if (pendingAction.value === 'order') {
       pendingAction.value = null;
-      submitOrder();
+      // F-12: Route back through handleTradeButtonClick so balance & Fat-Finger Guard checks are never skipped!
+      handleTradeButtonClick();
     } else if (pendingAction.value === 'cancel' && pendingOrderId.value !== null) {
       const id = pendingOrderId.value;
       pendingAction.value = null;
@@ -3104,7 +3105,12 @@ async function submitOrder() {
           showToast('Gasless First-Trade Unavailable', gQuote.error || 'Unable to sponsor gasless trade.', 'warning', 7000);
           return;
         }
-        const userCosig = cosignGaslessL1Aggregate(signer, gQuote.aggregatePayloadToCosign, gQuote.generationHash);
+        const userCosig = cosignGaslessL1Aggregate(
+          signer,
+          gQuote.aggregatePayloadToCosign,
+          gQuote.generationHash,
+          gQuote.sponsorAddress
+        );
         const subRes = await submitGaslessL1Trade(
           clobApiBase.value,
           gQuote.aggregateHash,
@@ -3122,7 +3128,8 @@ async function submitOrder() {
               pair: pairParam,
               kind: 'market',
               side: 'buy',
-              price: Number(gQuote.avgExecutionPrice || currentExecPrice),
+              // F-08: Use exact backend summary.averageFillPrice field
+              price: Number(gQuote.summary?.averageFillPrice || currentExecPrice),
               amount: filledQty,
               chainTiming: subRes.chainTiming || null,
             });
@@ -3173,10 +3180,10 @@ async function submitOrder() {
         const estSec = annRes.chainTiming?.nextBlockInSec;
         const etaTag = estSec ? ` (~${estSec}s)` : '';
 
-        // Register live Sirius L1 confirmation tracker & countdown for Open Orders / My Trades
-        const filledBase = Number(quote.summary?.filledBaseFloat ?? (legsCount > 0 ? currentExecAmount : 0));
-        const restingBase = Number(quote.summary?.unfilledBaseFloat ?? (willPost ? currentExecAmount : 0));
-        const fillPrice = Number(quote.summary?.avgPriceFloat || quote.summary?.effectivePriceFloat || currentExecPrice);
+        // F-08: Use exact backend quote.summary fields (sweepBaseFloat / remainderBaseFloat / averageFillPrice)
+        const filledBase = Number(quote.summary?.sweepBaseFloat ?? (legsCount > 0 ? currentExecAmount : 0));
+        const restingBase = Number(quote.summary?.remainderBaseFloat ?? (willPost ? currentExecAmount : 0));
+        const fillPrice = Number(quote.summary?.averageFillPrice || currentExecPrice);
         const txKind: 'limit' | 'market' | 'hybrid' =
           legsCount > 0 && willPost && restingBase > 0 && filledBase > 0
             ? 'hybrid'
