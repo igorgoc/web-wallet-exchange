@@ -1,0 +1,933 @@
+<template>
+  <div v-if="visible" class="bridge-overlay" @click.self="emit('close')">
+    <div class="bridge-modal" role="dialog" aria-modal="true" aria-label="BSC Bridge">
+      <!-- Header -->
+      <div class="bridge-header">
+        <div>
+          <h3 class="bridge-title">BSC Bridge</h3>
+          <p class="bridge-sub">
+            {{ bridgeInfo?.bsc?.networkName || 'BNB Smart Chain' }} ↔ Sirius
+            <span v-if="bridgeInfo?.isMainnet" class="net-pill mainnet">Mainnet</span>
+            <span v-else class="net-pill testnet">Testnet</span>
+          </p>
+        </div>
+        <button type="button" class="bridge-close" @click="emit('close')" aria-label="Close">×</button>
+      </div>
+
+      <!-- Mainnet / Pause Banner -->
+      <div v-if="bridgeInfo && bridgeInfo.paused" class="bridge-banner danger">
+        Bridge is temporarily paused by the Proof-of-Reserves guard{{ bridgeInfo.pauseReason ? `: ${bridgeInfo.pauseReason}` : '.' }}
+      </div>
+      <div v-else-if="bridgeInfo && bridgeInfo.isMainnet && !bridgeInfo.ready" class="bridge-banner warn">
+        BSC Mainnet bridge is not enabled yet. Your mainnet funds are protected.
+      </div>
+
+      <!-- Navigation Tabs -->
+      <div class="bridge-tabs">
+        <button type="button" :class="{ active: activeTab === 'deposit' }" @click="activeTab = 'deposit'">Deposit</button>
+        <button type="button" :class="{ active: activeTab === 'withdraw' }" @click="activeTab = 'withdraw'">Withdraw</button>
+        <button type="button" :class="{ active: activeTab === 'reserves' }" @click="openReservesTab">Reserves &amp; History</button>
+      </div>
+
+      <!-- TAB 1: DEPOSIT (BSC -> SIRIUS) -->
+      <div v-if="activeTab === 'deposit'" class="bridge-body">
+        <div class="field-row">
+          <label class="field-label">Asset</label>
+          <div class="asset-pills">
+            <button type="button" :class="{ active: token === 'USDT' }" @click="token = 'USDT'">USDT (BEP-20)</button>
+            <button type="button" :class="{ active: token === 'BNB' }" @click="token = 'BNB'">BNB (Native)</button>
+          </div>
+        </div>
+
+        <div class="mode-toggle">
+          <button type="button" :class="{ active: depositMode === 'direct' }" @click="depositMode = 'direct'">
+            Direct Address (No MetaMask)
+          </button>
+          <button type="button" :class="{ active: depositMode === 'metamask' }" @click="depositMode = 'metamask'">
+            MetaMask
+          </button>
+        </div>
+
+        <!-- Mode A: Keyless CREATE2 Personal Deposit Address -->
+        <div v-if="depositMode === 'direct'" class="card-box">
+          <div class="card-label">Your personal {{ bridgeInfo?.bsc?.networkName || 'BSC' }} deposit address</div>
+          <div v-if="personalDeposit?.depositAddress" class="addr-row">
+            <code class="addr-code">{{ personalDeposit.depositAddress }}</code>
+            <button type="button" class="mini-btn" @click="copyText(personalDeposit.depositAddress)">
+              {{ copiedAddr ? 'Copied' : 'Copy' }}
+            </button>
+          </div>
+          <div v-else class="muted-note">
+            {{
+              !siriusAddress
+                ? 'Connect or unlock a Sirius wallet first to generate your personal deposit address.'
+                : 'Keyless deposit address will activate as soon as the BSC Vault & Forwarder Factory are deployed for this network.'
+            }}
+          </div>
+          <p class="help-text">
+            Send <strong>{{ token }}</strong> on <strong>{{ bridgeInfo?.bsc?.networkName || 'BSC' }}</strong> from Binance, Trust Wallet, or any wallet.
+            No memo required. Deposits are free ({{ activeTokenMeta?.minDeposit ?? (token === 'BNB' ? 0.01 : 10) }} {{ token }} minimum) and credit to
+            <span class="mono">{{ shortAddr(siriusAddress) }}</span> after {{ bridgeInfo?.bsc?.minConfirmations || 15 }} confirmations.
+          </p>
+
+          <div class="verify-box">
+            <label class="field-label">Already sent? Track by BSC transaction hash</label>
+            <div class="verify-row">
+              <input
+                v-model="manualBscTxHash"
+                type="text"
+                class="text-input mono"
+                placeholder="0x..."
+              />
+              <button
+                type="button"
+                class="action-btn secondary"
+                :disabled="verifyingDeposit || !manualBscTxHash.trim()"
+                @click="verifyManualDeposit"
+              >
+                {{ verifyingDeposit ? 'Checking...' : 'Verify' }}
+              </button>
+            </div>
+          </div>
+        </div>
+
+        <!-- Mode B: MetaMask Direct Contract Call -->
+        <div v-else class="card-box">
+          <div class="field-row">
+            <label class="field-label">Amount ({{ token }})</label>
+            <input
+              v-model="depositAmount"
+              type="number"
+              min="0"
+              step="any"
+              class="text-input mono"
+              :placeholder="token === 'BNB' ? '0.05' : '50'"
+            />
+          </div>
+          <div class="summary-grid">
+            <div class="summary-row">
+              <span>Destination (Sirius)</span>
+              <span class="mono">{{ shortAddr(siriusAddress) || '—' }}</span>
+            </div>
+            <div class="summary-row">
+              <span>Bridge Deposit Fee</span>
+              <span class="text-green">Free (0%)</span>
+            </div>
+            <div class="summary-row">
+              <span>BSC Vault Contract</span>
+              <span class="mono">{{ shortAddr(bridgeInfo?.bsc?.vaultAddress) || 'Not deployed yet' }}</span>
+            </div>
+          </div>
+          <button
+            type="button"
+            class="action-btn primary full"
+            :disabled="depositingMetaMask || !bridgeInfo?.contractsDeployed || bridgeInfo?.paused"
+            @click="depositViaMetaMask"
+          >
+            {{ depositingMetaMask ? 'Confirming in MetaMask...' : `Deposit ${depositAmount || '0'} ${token} via MetaMask` }}
+          </button>
+        </div>
+
+        <div v-if="statusNotice" class="status-msg" :class="statusNoticeType">{{ statusNotice }}</div>
+      </div>
+
+      <!-- TAB 2: WITHDRAW (SIRIUS -> BSC) -->
+      <div v-if="activeTab === 'withdraw'" class="bridge-body">
+        <div class="field-row">
+          <label class="field-label">Asset</label>
+          <div class="asset-pills">
+            <button type="button" :class="{ active: token === 'USDT' }" @click="selectWithdrawToken('USDT')">
+              wUSDT ({{ usdtBalance.toFixed(2) }})
+            </button>
+            <button type="button" :class="{ active: token === 'BNB' }" @click="selectWithdrawToken('BNB')">
+              wBNB ({{ bnbBalance.toFixed(4) }})
+            </button>
+          </div>
+        </div>
+
+        <div class="field-row">
+          <div class="label-split">
+            <label class="field-label">Amount ({{ token }})</label>
+            <div class="pct-btns">
+              <button type="button" @click="setWithdrawPct(0.25)">25%</button>
+              <button type="button" @click="setWithdrawPct(0.5)">50%</button>
+              <button type="button" @click="setWithdrawPct(1)">Max</button>
+            </div>
+          </div>
+          <input
+            v-model="withdrawAmount"
+            type="number"
+            min="0"
+            step="any"
+            class="text-input mono"
+            :placeholder="token === 'BNB' ? '0.05' : '25'"
+            @input="debouncedQuoteWithdraw"
+          />
+        </div>
+
+        <div class="field-row">
+          <label class="field-label">Destination {{ bridgeInfo?.bsc?.networkName || 'BSC' }} Address</label>
+          <input
+            v-model="bscRecipient"
+            type="text"
+            class="text-input mono"
+            placeholder="0x..."
+            @input="debouncedQuoteWithdraw"
+          />
+        </div>
+
+        <!-- Transparent Fee Breakdown -->
+        <div v-if="withdrawQuote?.ok" class="summary-grid">
+          <div class="summary-row">
+            <span>You send on Sirius</span>
+            <span class="mono">{{ withdrawQuote.grossFloat }} {{ token }}</span>
+          </div>
+          <div class="summary-row">
+            <span>Bridge fee ({{ (withdrawQuote.feeBps / 100).toFixed(2) }}%, min {{ withdrawQuote.minFeeFloat }} {{ token }})</span>
+            <span class="mono">{{ withdrawQuote.feeFloat }} {{ token }}</span>
+          </div>
+          <div class="summary-row total">
+            <span>You receive on BSC</span>
+            <span class="mono text-green">{{ withdrawQuote.netFloat }} {{ token }}</span>
+          </div>
+        </div>
+        <div v-else-if="withdrawQuote && withdrawQuote.error" class="muted-note error-text">
+          {{ withdrawQuote.error }}
+        </div>
+
+        <button
+          type="button"
+          class="action-btn primary full"
+          :disabled="submittingWithdraw || !withdrawQuote?.ok || !bscRecipient.trim() || bridgeInfo?.paused"
+          @click="submitSiriusWithdraw"
+        >
+          {{ submittingWithdraw ? 'Signing & Broadcasting...' : `Withdraw ${withdrawAmount || '0'} ${token} to BSC` }}
+        </button>
+
+        <!-- Self-Claim Escape Hatch if Proof is Ready -->
+        <div v-if="latestWithdrawProof?.proof?.ok" class="card-box claim-box">
+          <div class="card-label">2-of-3 Validator Proof Ready</div>
+          <p class="help-text">
+            Your Sirius burn is verified by {{ latestWithdrawProof.proof.quorumCount }} validators. You can wait for automatic delivery or claim directly on BSC via MetaMask right now.
+          </p>
+          <button
+            type="button"
+            class="action-btn secondary full"
+            :disabled="claimingOnBsc"
+            @click="claimWithdrawOnBsc(latestWithdrawProof.proof)"
+          >
+            {{ claimingOnBsc ? 'Claiming on BSC...' : 'Claim on BSC via MetaMask' }}
+          </button>
+        </div>
+
+        <div v-if="statusNotice" class="status-msg" :class="statusNoticeType">{{ statusNotice }}</div>
+      </div>
+
+      <!-- TAB 3: PROOF OF RESERVES & TRANSFER HISTORY -->
+      <div v-if="activeTab === 'reserves'" class="bridge-body">
+        <div class="card-box">
+          <div class="label-split" style="margin-bottom: 10px;">
+            <span class="card-label" style="margin: 0;">Live 1:1 Proof of Reserves</span>
+            <button type="button" class="mini-btn" @click="fetchReserves(true)" :disabled="loadingReserves">
+              {{ loadingReserves ? 'Checking...' : 'Refresh' }}
+            </button>
+          </div>
+          <div v-if="reservesReport" class="reserves-list">
+            <div v-for="sym in ['USDT', 'BNB']" :key="sym" class="reserve-item">
+              <div class="reserve-head">
+                <strong>{{ sym }}</strong>
+                <span
+                  class="status-pill"
+                  :class="reservesReport.assets?.[sym]?.solvent === true ? 'ok' : (reservesReport.assets?.[sym]?.solvent === false ? 'bad' : 'pending')"
+                >
+                  {{
+                    reservesReport.assets?.[sym]?.solvent === true
+                      ? `${reservesReport.assets[sym].coveragePct}% Backed`
+                      : reservesReport.assets?.[sym]?.solvent === false
+                        ? 'Deficit Guard Active'
+                        : 'Pending Vault Deploy'
+                  }}
+                </span>
+              </div>
+              <div class="reserve-nums mono">
+                <span>BSC Vault: {{ reservesReport.assets?.[sym]?.bscReserveFloat ?? '—' }} {{ sym }}</span>
+                <span>Sirius Supply: {{ reservesReport.assets?.[sym]?.siriusCirculatingFloat ?? '—' }} w{{ sym }}</span>
+              </div>
+            </div>
+            <div class="explorer-links">
+              <a v-if="reservesReport.bscExplorerUrl" :href="reservesReport.bscExplorerUrl" target="_blank" rel="noopener">
+                Verify BSC Vault ↗
+              </a>
+              <a v-if="reservesReport.siriusExplorerUrl" :href="reservesReport.siriusExplorerUrl" target="_blank" rel="noopener">
+                Verify Sirius Issuer ↗
+              </a>
+            </div>
+          </div>
+          <div v-else class="muted-note">Loading reserve snapshot...</div>
+        </div>
+
+        <div class="card-box">
+          <div class="card-label">Recent Bridge Transfers</div>
+          <div v-if="transfers.length === 0" class="muted-note">No bridge transfers recorded for this wallet yet.</div>
+          <div v-else class="transfers-list">
+            <div v-for="tr in transfers" :key="tr.transfer_id" class="transfer-row">
+              <div class="transfer-main">
+                <span class="dir-tag" :class="tr.direction === 'BSC_TO_SIRIUS' ? 'in' : 'out'">
+                  {{ tr.direction === 'BSC_TO_SIRIUS' ? 'Deposit' : 'Withdraw' }}
+                </span>
+                <span class="mono">{{ (Number(tr.amount_atomic || 0) / 1e6).toFixed(tr.token === 'BNB' ? 4 : 2) }} {{ tr.token }}</span>
+                <span class="status-tag">{{ tr.status }}</span>
+              </div>
+              <div class="transfer-meta mono">
+                <span>Src: {{ shortAddr(tr.source_tx_hash) }}</span>
+                <button
+                  v-if="tr.direction === 'SIRIUS_TO_BSC' && tr.status === 'QUORUM_SIGNED' && tr.proof_json"
+                  type="button"
+                  class="mini-btn"
+                  @click="claimWithdrawFromRow(tr)"
+                >
+                  Claim on BSC
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div v-if="statusNotice" class="status-msg" :class="statusNoticeType">{{ statusNotice }}</div>
+      </div>
+    </div>
+  </div>
+</template>
+
+<script setup lang="ts">
+import { ref, computed, watch, onUnmounted } from 'vue';
+import axios from 'axios';
+import { ethers } from 'ethers';
+
+const props = defineProps<{
+  visible: boolean;
+  apiBase: string;
+  siriusAddress: string;
+  usdtBalance: number;
+  bnbBalance: number;
+  signAndSendSiriusTransfer: (instruction: {
+    recipientAddress: string;
+    mosaicId: string;
+    amountAtomic: string;
+    message: string;
+  }) => Promise<{ txHash: string }>;
+}>();
+
+const emit = defineEmits<{
+  (e: 'close'): void;
+  (e: 'transfer-submitted'): void;
+}>();
+
+const activeTab = ref<'deposit' | 'withdraw' | 'reserves'>('deposit');
+const token = ref<'USDT' | 'BNB'>('USDT');
+const depositMode = ref<'direct' | 'metamask'>('direct');
+
+const bridgeInfo = ref<any>(null);
+const personalDeposit = ref<any>(null);
+const reservesReport = ref<any>(null);
+const transfers = ref<any[]>([]);
+
+const depositAmount = ref<string>('50');
+const manualBscTxHash = ref<string>('');
+const withdrawAmount = ref<string>('');
+const bscRecipient = ref<string>('');
+const withdrawQuote = ref<any>(null);
+const latestWithdrawProof = ref<any>(null);
+
+const copiedAddr = ref<boolean>(false);
+const verifyingDeposit = ref<boolean>(false);
+const depositingMetaMask = ref<boolean>(false);
+const submittingWithdraw = ref<boolean>(false);
+const claimingOnBsc = ref<boolean>(false);
+const loadingReserves = ref<boolean>(false);
+
+const statusNotice = ref<string>('');
+const statusNoticeType = ref<'info' | 'success' | 'error'>('info');
+let quoteTimer: any = null;
+let withdrawPollTimer: any = null;
+
+/**
+ * Pure string -> BigInt quantization to 6 decimals (exact 1e12 wei multiples), avoiding IEEE-754 float drift.
+ */
+function parseQuantizedWei(rawInput: string): bigint {
+  const s = String(rawInput ?? '').trim();
+  if (!/^\d+(?:\.\d+)?$/.test(s)) return BigInt(0);
+  const [intPart, fracPart = ''] = s.split('.');
+  const truncFrac = (fracPart + '000000').slice(0, 6);
+  return ethers.parseEther(`${intPart}.${truncFrac}`);
+}
+
+onUnmounted(() => {
+  if (quoteTimer) clearTimeout(quoteTimer);
+  if (withdrawPollTimer) clearTimeout(withdrawPollTimer);
+});
+
+const activeTokenMeta = computed(() => {
+  return (bridgeInfo.value?.tokens || []).find((t: any) => t.symbol === token.value) || null;
+});
+
+function setNotice(msg: string, type: 'info' | 'success' | 'error' = 'info') {
+  statusNotice.value = msg;
+  statusNoticeType.value = type;
+}
+
+function shortAddr(val?: string | null): string {
+  if (!val) return '';
+  if (val.length <= 14) return val;
+  return `${val.slice(0, 8)}...${val.slice(-6)}`;
+}
+
+async function copyText(val: string) {
+  try {
+    await navigator.clipboard.writeText(val);
+    copiedAddr.value = true;
+    setTimeout(() => { copiedAddr.value = false; }, 1800);
+  } catch (_) {}
+}
+
+async function loadBridgeData() {
+  if (!props.apiBase) return;
+  statusNotice.value = '';
+  try {
+    const infoRes = await axios.get(`${props.apiBase}/api/bridge/info`, { timeout: 6000 });
+    bridgeInfo.value = infoRes.data;
+  } catch (err: any) {
+    setNotice(err?.response?.data?.error || 'Could not load bridge configuration.', 'error');
+    return;
+  }
+
+  if (props.siriusAddress) {
+    try {
+      const depRes = await axios.get(`${props.apiBase}/api/bridge/deposit-address`, {
+        params: { siriusAddress: props.siriusAddress },
+        timeout: 6000,
+      });
+      personalDeposit.value = depRes.data;
+    } catch (_) {
+      personalDeposit.value = null;
+    }
+    fetchTransfers();
+  }
+}
+
+async function fetchReserves(force = false) {
+  if (!props.apiBase) return;
+  loadingReserves.value = true;
+  try {
+    const res = await axios.get(`${props.apiBase}/api/bridge/reserves`, {
+      params: force ? { refresh: '1' } : {},
+      timeout: 8000,
+    });
+    reservesReport.value = res.data;
+  } catch (_) {} finally {
+    loadingReserves.value = false;
+  }
+}
+
+async function fetchTransfers() {
+  if (!props.apiBase || !props.siriusAddress) return;
+  try {
+    const res = await axios.get(`${props.apiBase}/api/bridge/transfers`, {
+      params: { address: props.siriusAddress, limit: 20 },
+      timeout: 6000,
+    });
+    transfers.value = Array.isArray(res.data?.transfers) ? res.data.transfers : [];
+  } catch (_) {}
+}
+
+function openReservesTab() {
+  activeTab.value = 'reserves';
+  fetchReserves(false);
+  fetchTransfers();
+}
+
+function selectWithdrawToken(sym: 'USDT' | 'BNB') {
+  token.value = sym;
+  withdrawQuote.value = null;
+  if (withdrawAmount.value) debouncedQuoteWithdraw();
+}
+
+function setWithdrawPct(pct: number) {
+  const bal = token.value === 'BNB' ? props.bnbBalance : props.usdtBalance;
+  const val = Math.floor(bal * pct * 1_000_000) / 1_000_000;
+  withdrawAmount.value = val > 0 ? String(val) : '';
+  debouncedQuoteWithdraw();
+}
+
+function debouncedQuoteWithdraw() {
+  if (quoteTimer) clearTimeout(quoteTimer);
+  quoteTimer = setTimeout(fetchWithdrawQuote, 250);
+}
+
+async function fetchWithdrawQuote() {
+  if (!props.apiBase) return;
+  const amt = Number(withdrawAmount.value);
+  if (!Number.isFinite(amt) || amt <= 0) {
+    withdrawQuote.value = null;
+    return;
+  }
+  try {
+    const res = await axios.post(`${props.apiBase}/api/bridge/withdraw/quote`, {
+      token: token.value,
+      amount: String(withdrawAmount.value),
+    });
+    withdrawQuote.value = res.data;
+  } catch (err: any) {
+    withdrawQuote.value = err?.response?.data || { ok: false, error: 'Invalid withdrawal amount' };
+  }
+}
+
+async function verifyManualDeposit() {
+  if (!props.apiBase || !manualBscTxHash.value.trim()) return;
+  verifyingDeposit.value = true;
+  setNotice('');
+  try {
+    const res = await axios.post(`${props.apiBase}/api/bridge/deposit/verify`, {
+      bscTxHash: manualBscTxHash.value.trim(),
+    });
+    const d = res.data;
+    setNotice(
+      d.finalConfirmed
+        ? `Deposit confirmed (${d.confirmations}/${d.requiredConfirmations} blocks) and queued for Sirius settlement.`
+        : `Deposit detected (${d.confirmations}/${d.requiredConfirmations} BSC confirmations).`,
+      'success'
+    );
+    fetchTransfers();
+  } catch (err: any) {
+    setNotice(err?.response?.data?.error || err.message || 'Verification failed', 'error');
+  } finally {
+    verifyingDeposit.value = false;
+  }
+}
+
+async function ensureMetaMaskOnBsc(): Promise<ethers.Signer> {
+  const eth = (window as any).ethereum;
+  if (!eth) throw new Error('MetaMask is not installed. Use Direct Address mode instead.');
+  const targetChainId = Number(bridgeInfo.value?.bsc?.chainId || 97);
+  const hexChainId = '0x' + targetChainId.toString(16);
+  await eth.request({ method: 'eth_requestAccounts' });
+  const currentHex = await eth.request({ method: 'eth_chainId' });
+  if (String(currentHex).toLowerCase() !== hexChainId.toLowerCase()) {
+    await eth.request({ method: 'wallet_switchEthereumChain', params: [{ chainId: hexChainId }] });
+  }
+  const provider = new ethers.BrowserProvider(eth);
+  return await provider.getSigner();
+}
+
+async function depositViaMetaMask() {
+  if (!bridgeInfo.value?.bsc?.vaultAddress || !props.siriusAddress) return;
+  depositingMetaMask.value = true;
+  setNotice('');
+  try {
+    const amountWei = parseQuantizedWei(depositAmount.value);
+    if (amountWei <= BigInt(0)) throw new Error('Enter a valid deposit amount');
+
+    const signer = await ensureMetaMaskOnBsc();
+    const vault = new ethers.Contract(bridgeInfo.value.bsc.vaultAddress, bridgeInfo.value.vaultAbi, signer);
+
+    let tx: any;
+    if (token.value === 'BNB') {
+      tx = await vault.depositBNB(props.siriusAddress, { value: amountWei });
+    } else {
+      const usdtAddr = activeTokenMeta.value?.bscTokenAddress;
+      if (!usdtAddr) throw new Error('USDT contract address unavailable');
+      const erc20 = new ethers.Contract(
+        usdtAddr,
+        ['function approve(address spender, uint256 value) external returns (bool)'],
+        signer
+      );
+      setNotice('Step 1/2: Approve exact USDT amount in MetaMask...', 'info');
+      const appTx = await erc20.approve(bridgeInfo.value.bsc.vaultAddress, amountWei);
+      const appRec = await appTx.wait();
+      if (!appRec || appRec.status !== 1) throw new Error('USDT approval transaction failed on BSC');
+      setNotice('Step 2/2: Confirm USDT deposit in MetaMask...', 'info');
+      tx = await vault.depositToken(usdtAddr, amountWei, props.siriusAddress);
+    }
+
+    setNotice(`Sent on BSC (${shortAddr(tx.hash)}). Waiting for receipt...`, 'info');
+    const depRec = await tx.wait();
+    if (!depRec || depRec.status !== 1) throw new Error('Deposit transaction reverted on BSC');
+    manualBscTxHash.value = tx.hash;
+    await verifyManualDeposit();
+    emit('transfer-submitted');
+  } catch (err: any) {
+    setNotice(err?.shortMessage || err?.message || 'MetaMask deposit failed', 'error');
+  } finally {
+    depositingMetaMask.value = false;
+  }
+}
+
+async function submitSiriusWithdraw() {
+  if (!props.apiBase) return;
+  submittingWithdraw.value = true;
+  latestWithdrawProof.value = null;
+  setNotice('');
+  try {
+    const instrRes = await axios.post(`${props.apiBase}/api/bridge/withdraw/quote`, {
+      token: token.value,
+      amount: String(withdrawAmount.value),
+      bscRecipient: bscRecipient.value.trim(),
+    });
+    if (!instrRes.data?.ok || !instrRes.data?.siriusTransfer) {
+      throw new Error(instrRes.data?.error || 'Could not prepare withdrawal');
+    }
+    if (withdrawQuote.value?.ok && Number(instrRes.data.quote.feeFloat) !== Number(withdrawQuote.value.feeFloat)) {
+      withdrawQuote.value = instrRes.data.quote;
+      throw new Error('Bridge fee updated — please review the updated fee and click Withdraw again.');
+    }
+    const { txHash } = await props.signAndSendSiriusTransfer(instrRes.data.siriusTransfer);
+    setNotice(
+      `Withdrawal sent on Sirius (${shortAddr(txHash)}). Once confirmed (~30–60s), 2-of-3 validators will release ${instrRes.data.quote.netFloat} ${token.value} on BSC.`,
+      'success'
+    );
+    emit('transfer-submitted');
+
+    if (withdrawPollTimer) clearTimeout(withdrawPollTimer);
+    withdrawPollTimer = setTimeout(async () => {
+      try {
+        const vRes = await axios.post(`${props.apiBase}/api/bridge/withdraw/verify`, { siriusTxHash: txHash });
+        if (vRes.data?.proof?.ok) {
+          latestWithdrawProof.value = vRes.data;
+        }
+        fetchTransfers();
+      } catch (_) {}
+    }, 20000);
+  } catch (err: any) {
+    setNotice(err?.response?.data?.error || err?.message || 'Withdrawal failed', 'error');
+  } finally {
+    submittingWithdraw.value = false;
+  }
+}
+
+async function claimWithdrawOnBsc(proof: any) {
+  if (!proof || !bridgeInfo.value?.vaultAbi || !bridgeInfo.value?.bsc?.vaultAddress) return;
+  claimingOnBsc.value = true;
+  setNotice('');
+  try {
+    const officialVault = String(bridgeInfo.value.bsc.vaultAddress).toLowerCase();
+    if (String(proof.vaultAddress || '').toLowerCase() !== officialVault) {
+      throw new Error('Proof vault address does not match official SiriusBridgeVault');
+    }
+    const nowSec = Math.floor(Date.now() / 1000);
+    if (Number(proof.value?.deadline || 0) <= nowSec) {
+      throw new Error('Validator proof has expired — click Refresh or re-verify to obtain a fresh signature.');
+    }
+    const signer = await ensureMetaMaskOnBsc();
+    const vault = new ethers.Contract(bridgeInfo.value.bsc.vaultAddress, bridgeInfo.value.vaultAbi, signer);
+    const v = proof.value;
+    const tx = await vault.withdraw(
+      v.siriusTxHash,
+      v.token,
+      v.recipient,
+      v.amountWei,
+      v.feeWei,
+      v.deadline,
+      proof.signatures
+    );
+    setNotice(`Claim submitted on BSC (${shortAddr(tx.hash)}). Waiting for confirmation...`, 'info');
+    const claimRec = await tx.wait();
+    if (!claimRec || claimRec.status !== 1) throw new Error('BSC claim transaction reverted');
+    setNotice(`Claim confirmed on BSC (${shortAddr(tx.hash)}).`, 'success');
+    fetchTransfers();
+  } catch (err: any) {
+    setNotice(err?.shortMessage || err?.message || 'BSC claim failed', 'error');
+  } finally {
+    claimingOnBsc.value = false;
+  }
+}
+
+function claimWithdrawFromRow(row: any) {
+  try {
+    const proof = typeof row.proof_json === 'string' ? JSON.parse(row.proof_json) : row.proof_json;
+    if (proof) claimWithdrawOnBsc(proof);
+  } catch (_) {}
+}
+
+watch(
+  () => props.visible,
+  (isOpen) => {
+    if (isOpen) {
+      loadBridgeData();
+    }
+  }
+);
+</script>
+
+<style scoped>
+.bridge-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 120;
+  background: rgba(2, 6, 23, 0.78);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+}
+.bridge-modal {
+  width: 100%;
+  max-width: 500px;
+  max-height: 90vh;
+  overflow-y: auto;
+  background: #0f172a;
+  border: 1px solid #1e293b;
+  border-radius: 12px;
+  color: #e2e8f0;
+  padding: 18px 20px;
+}
+.bridge-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  margin-bottom: 14px;
+}
+.bridge-title {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 600;
+  color: #f8fafc;
+}
+.bridge-sub {
+  margin: 3px 0 0;
+  font-size: 12px;
+  color: #94a3b8;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.net-pill {
+  font-size: 10px;
+  padding: 1px 6px;
+  border-radius: 4px;
+  font-weight: 600;
+  text-transform: uppercase;
+}
+.net-pill.testnet { background: #1e293b; color: #cbd5e1; }
+.net-pill.mainnet { background: rgba(16, 185, 129, 0.16); color: #34d399; }
+.bridge-close {
+  background: transparent;
+  border: none;
+  color: #94a3b8;
+  font-size: 22px;
+  line-height: 1;
+  cursor: pointer;
+  padding: 2px 6px;
+}
+.bridge-close:hover { color: #f8fafc; }
+.bridge-banner {
+  padding: 9px 12px;
+  border-radius: 8px;
+  font-size: 12px;
+  margin-bottom: 12px;
+}
+.bridge-banner.warn { background: rgba(245, 158, 11, 0.12); border: 1px solid rgba(245, 158, 11, 0.35); color: #fcd34d; }
+.bridge-banner.danger { background: rgba(244, 63, 94, 0.14); border: 1px solid rgba(244, 63, 94, 0.4); color: #fda4af; }
+.bridge-tabs {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 6px;
+  background: #020617;
+  padding: 4px;
+  border-radius: 8px;
+  margin-bottom: 14px;
+}
+.bridge-tabs button {
+  background: transparent;
+  border: none;
+  color: #94a3b8;
+  font-size: 12px;
+  font-weight: 600;
+  padding: 7px 6px;
+  border-radius: 6px;
+  cursor: pointer;
+}
+.bridge-tabs button.active {
+  background: #1e293b;
+  color: #f8fafc;
+}
+.bridge-body {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.field-row {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.field-label {
+  font-size: 11px;
+  font-weight: 600;
+  color: #94a3b8;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+}
+.label-split {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+.asset-pills, .mode-toggle {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+.asset-pills button, .mode-toggle button {
+  background: #0b1220;
+  border: 1px solid #1e293b;
+  color: #94a3b8;
+  border-radius: 8px;
+  padding: 8px 10px;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.asset-pills button.active, .mode-toggle button.active {
+  border-color: #38bdf8;
+  color: #f8fafc;
+  background: rgba(56, 189, 248, 0.1);
+}
+.card-box {
+  background: #0b1220;
+  border: 1px solid #1e293b;
+  border-radius: 10px;
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.card-label {
+  font-size: 12px;
+  font-weight: 600;
+  color: #cbd5e1;
+}
+.addr-row, .verify-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.addr-code {
+  flex: 1;
+  background: #020617;
+  border: 1px solid #1e293b;
+  border-radius: 6px;
+  padding: 8px 10px;
+  font-size: 11px;
+  color: #f8fafc;
+  word-break: break-all;
+}
+.text-input {
+  width: 100%;
+  background: #020617;
+  border: 1px solid #1e293b;
+  border-radius: 8px;
+  padding: 9px 11px;
+  color: #f8fafc;
+  font-size: 13px;
+  outline: none;
+}
+.text-input:focus { border-color: #38bdf8; }
+.mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+.help-text { margin: 0; font-size: 12px; line-height: 1.45; color: #94a3b8; }
+.muted-note { font-size: 12px; color: #94a3b8; }
+.error-text { color: #fda4af; }
+.summary-grid {
+  background: #020617;
+  border: 1px solid #1e293b;
+  border-radius: 8px;
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 12px;
+}
+.summary-row {
+  display: flex;
+  justify-content: space-between;
+  color: #94a3b8;
+}
+.summary-row.total {
+  border-top: 1px solid #1e293b;
+  padding-top: 6px;
+  margin-top: 2px;
+  color: #f8fafc;
+  font-weight: 600;
+}
+.text-green { color: #34d399; }
+.pct-btns { display: flex; gap: 4px; }
+.pct-btns button, .mini-btn {
+  background: #1e293b;
+  border: 1px solid #334155;
+  color: #cbd5e1;
+  border-radius: 5px;
+  padding: 3px 8px;
+  font-size: 11px;
+  cursor: pointer;
+}
+.pct-btns button:hover, .mini-btn:hover { background: #334155; color: #fff; }
+.action-btn {
+  border: none;
+  border-radius: 8px;
+  padding: 10px 14px;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.action-btn.primary { background: #0284c7; color: #fff; }
+.action-btn.primary:hover:not(:disabled) { background: #0369a1; }
+.action-btn.secondary { background: #1e293b; color: #e2e8f0; border: 1px solid #334155; }
+.action-btn.secondary:hover:not(:disabled) { background: #334155; }
+.action-btn.full { width: 100%; }
+.action-btn:disabled { opacity: 0.45; cursor: not-allowed; }
+.status-msg {
+  font-size: 12px;
+  padding: 9px 11px;
+  border-radius: 8px;
+}
+.status-msg.info { background: rgba(56, 189, 248, 0.12); color: #7dd3fc; }
+.status-msg.success { background: rgba(16, 185, 129, 0.14); color: #6ee7b7; }
+.status-msg.error { background: rgba(244, 63, 94, 0.14); color: #fda4af; }
+.reserves-list, .transfers-list { display: flex; flex-direction: column; gap: 8px; }
+.reserve-item, .transfer-row {
+  background: #020617;
+  border: 1px solid #1e293b;
+  border-radius: 8px;
+  padding: 8px 10px;
+}
+.reserve-head, .transfer-main, .transfer-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12px;
+}
+.reserve-nums {
+  margin-top: 4px;
+  display: flex;
+  justify-content: space-between;
+  font-size: 11px;
+  color: #94a3b8;
+}
+.status-pill { font-size: 11px; padding: 1px 7px; border-radius: 4px; font-weight: 600; }
+.status-pill.ok { background: rgba(16, 185, 129, 0.15); color: #34d399; }
+.status-pill.bad { background: rgba(244, 63, 94, 0.18); color: #fda4af; }
+.status-pill.pending { background: #1e293b; color: #94a3b8; }
+.explorer-links {
+  display: flex;
+  gap: 14px;
+  font-size: 12px;
+  margin-top: 2px;
+}
+.explorer-links a { color: #38bdf8; text-decoration: none; }
+.explorer-links a:hover { text-decoration: underline; }
+.dir-tag { font-size: 11px; font-weight: 600; padding: 1px 6px; border-radius: 4px; }
+.dir-tag.in { background: rgba(16, 185, 129, 0.15); color: #34d399; }
+.dir-tag.out { background: rgba(245, 158, 11, 0.15); color: #fbbf24; }
+.status-tag { font-size: 11px; color: #94a3b8; }
+.transfer-meta { margin-top: 4px; font-size: 11px; color: #64748b; }
+</style>

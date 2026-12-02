@@ -505,3 +505,62 @@ export async function submitGaslessL1Trade(
   });
   return await res.json();
 }
+
+/**
+ * Client-side non-custodial builder & signer for Sirius -> BSC bridge withdrawal transfers.
+ * Validates canonical generationHash, recipient network match, positive atomic amount,
+ * and strict BSC:0x<40-hex> memo format before signing locally.
+ */
+export function signBridgeWithdrawTransfer(
+  signer: Account,
+  instruction: {
+    recipientAddress: string;
+    mosaicId: string;
+    amountAtomic: string;
+    message: string;
+    networkType?: number;
+    generationHash?: string;
+  }
+): SignedTransaction {
+  const netType = signer.address.networkType;
+  const expectedGenHash = CANONICAL_GEN_HASH_BY_NET[netType];
+  if (!expectedGenHash) {
+    throw new Error(`Unsupported Sirius networkType for bridge withdrawal: ${netType}`);
+  }
+  if (instruction.networkType !== undefined && Number(instruction.networkType) !== netType) {
+    throw new Error('Bridge withdrawal networkType does not match active wallet network');
+  }
+  if (instruction.generationHash && instruction.generationHash.trim().toUpperCase() !== expectedGenHash) {
+    throw new Error('Bridge withdrawal generationHash does not match canonical network hash');
+  }
+  const recipient = Address.createFromRawAddress(String(instruction.recipientAddress || '').replace(/[- ]/g, '').trim().toUpperCase());
+  if (recipient.networkType !== netType) {
+    throw new Error('Bridge recipient address belongs to a different Sirius network');
+  }
+  const cleanMosaic = String(instruction.mosaicId || '').replace(/^0x/i, '').trim().toUpperCase();
+  if (!/^[0-9A-F]{16}$/.test(cleanMosaic)) {
+    throw new Error('Invalid Sirius mosaic ID for bridge withdrawal');
+  }
+  const amtBi = BigInt(String(instruction.amountAtomic || '0'));
+  if (amtBi <= BigInt(0)) {
+    throw new Error('Bridge withdrawal amount must be greater than zero');
+  }
+  const memo = String(instruction.message || '').trim();
+  if (!/^BSC:0x[0-9a-fA-F]{40}$/.test(memo)) {
+    throw new Error('Invalid BSC withdrawal memo format');
+  }
+
+  const maxFee = UInt64.fromUint(300_000); // 0.30 XPX max network fee
+  const tx = TransferTransaction.create(
+    Deadline.create(2),
+    recipient,
+    [new Mosaic(new MosaicId(cleanMosaic), UInt64.fromHex(amtBi.toString(16).padStart(16, '0')))],
+    PlainMessage.create(memo),
+    netType as NetworkType,
+    maxFee
+  );
+  const signed: SignedTransaction = typeof (signer as any).preV2Sign === 'function'
+    ? (signer as any).preV2Sign(tx, expectedGenHash)
+    : signer.sign(tx, expectedGenHash);
+  return signed;
+}

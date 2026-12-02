@@ -91,6 +91,17 @@
           <span v-else class="bal-val text-slate-400">Syncing balance...</span>
         </div>
 
+        <!-- BSC Bridge (Deposit / Withdraw USDT & BNB) -->
+        <button
+          v-if="isClobEndpointReady"
+          type="button"
+          class="mobile-faucet-btn"
+          @click="showBridgeModal = true"
+          title="Deposit or withdraw USDT & BNB between BSC and Sirius"
+        >
+          <span class="faucet-txt">Bridge</span>
+        </button>
+
         <!-- Testnet Faucet Button -->
         <button 
           v-if="getActiveNetworkId() !== 184 && isFaucetSupported" 
@@ -1351,6 +1362,18 @@
       </div>
     </div>
 
+    <!-- BSC <-> Sirius Bridge Modal -->
+    <BscBridgeModal
+      :visible="showBridgeModal"
+      :api-base="clobApiBase"
+      :sirius-address="activeAccount?.address || ''"
+      :usdt-balance="totalAvailableUsdt"
+      :bnb-balance="totalAvailableBnb"
+      :sign-and-send-sirius-transfer="executeSiriusBridgeTransfer"
+      @close="showBridgeModal = false"
+      @transfer-submitted="fetchOnChainBalances"
+    />
+
     <!-- Toast Notifications Container -->
     <div class="toast-container" v-if="toasts.length > 0">
       <div 
@@ -1404,8 +1427,10 @@ import {
   cosignGaslessL1Aggregate,
   submitGaslessL1Trade,
   fetchL1TransactionStatus,
+  signBridgeWithdrawTransfer,
   type L1ChainTiming,
 } from '../nativeL1Exchange';
+import BscBridgeModal from '../components/BscBridgeModal.vue';
 import {
   createChart,
   ColorType,
@@ -1571,9 +1596,32 @@ function removeToast(id: number) {
 
 function snapToTick(val: number, tick: number): number {
   if (!Number.isFinite(val) || val <= 0 || !Number.isFinite(tick) || tick <= 0) return 0;
-  const decimals = tick >= 0.01 ? 2 : (tick < 0.0000001 ? 8 : 6);
+  const decimals = tick >= 0.01 ? 2 : (tick < 0.0000001 ? 10 : 6);
   const steps = Math.max(1, Math.round(val / tick));
   return parseFloat((steps * tick).toFixed(decimals));
+}
+
+const showBridgeModal = ref<boolean>(false);
+
+async function executeSiriusBridgeTransfer(instruction: {
+  recipientAddress: string;
+  mosaicId: string;
+  amountAtomic: string;
+  message: string;
+}): Promise<{ txHash: string }> {
+  const signer = getSignerAccount();
+  if (!signer) {
+    showPasswordModal.value = true;
+    throw new Error('Unlock your wallet session first to sign the bridge withdrawal.');
+  }
+  const signed = signBridgeWithdrawTransfer(signer, instruction);
+  const txHash = String(signed.hash || '').toUpperCase();
+  const res = await announceSignedL1Tx(clobApiBase.value, signed, 'xpx_usdt');
+  if (!res || !res.ok) {
+    throw new Error(res?.error || 'Sirius node rejected the bridge withdrawal transaction.');
+  }
+  showToast('Withdrawal Sent', `Broadcasted on Sirius (${txHash.slice(0, 10)}...)`, 'success', 5500, txHash);
+  return { txHash };
 }
 
 // Active Market Pair Selection (XPX/USDT, XPX/BNB, and 2-Hop Atomic BNB/USDT)
