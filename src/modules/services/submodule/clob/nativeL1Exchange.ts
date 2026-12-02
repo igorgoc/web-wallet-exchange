@@ -55,7 +55,13 @@ function u64ToBigInt(u64Obj: any): bigint {
     throw new Error('Malformed UInt64 field: null or undefined');
   }
   if (typeof u64Obj.toHex === 'function') return BigInt('0x' + u64Obj.toHex());
-  if (typeof u64Obj.compact === 'function') return BigInt(u64Obj.compact());
+  if (typeof u64Obj.compact === 'function') {
+    const v = u64Obj.compact();
+    if (typeof v !== 'number' || !Number.isSafeInteger(v) || v < 0) {
+      throw new Error(`Invalid UInt64 compact value: ${v}`);
+    }
+    return BigInt(v);
+  }
   if (Array.isArray(u64Obj) && u64Obj.length === 2) {
     return (BigInt(u64Obj[1] >>> 0) << BigInt(32)) + BigInt(u64Obj[0] >>> 0);
   }
@@ -117,12 +123,18 @@ function uint64FromDecimalStr(val: string | number): UInt64 {
 }
 
 function parseOfferTypeStrict(raw: number | string | undefined): ExchangeOfferType {
-  if (raw === undefined || raw === null || raw === '') {
+  if (raw === undefined || raw === null) {
     throw new Error('Missing Catapult ExchangeOfferType');
   }
-  const n = Number(raw);
-  if (n === 1) return ExchangeOfferType.BUY_OFFER;
-  if (n === 0) return ExchangeOfferType.SELL_OFFER;
+  if (typeof raw === 'number') {
+    if (raw === 1) return ExchangeOfferType.BUY_OFFER;
+    if (raw === 0) return ExchangeOfferType.SELL_OFFER;
+    throw new Error(`Invalid Catapult ExchangeOfferType: ${raw} (expected 0=SELL_OFFER or 1=BUY_OFFER)`);
+  }
+  if (typeof raw === 'string') {
+    if (raw === '1') return ExchangeOfferType.BUY_OFFER;
+    if (raw === '0') return ExchangeOfferType.SELL_OFFER;
+  }
   throw new Error(`Invalid Catapult ExchangeOfferType: ${raw} (expected 0=SELL_OFFER or 1=BUY_OFFER)`);
 }
 
@@ -395,10 +407,17 @@ export function cosignGaslessL1Aggregate(
   const myPub = signer.publicKey.toUpperCase();
   const [anchorTx, swapTx, repayTx] = inners;
 
-  // Inner[0]: Sponsor 0-mosaic anchor (must NOT be signed by user, must transfer 0 mosaics)
+  // Inner[0]: Sponsor 0-mosaic anchor (must NOT be signed by user, must transfer 0 mosaics to user)
   const anchorSigner = String(anchorTx?.signer?.publicKey || '').toUpperCase();
   if (anchorTx.type !== TX_TYPE_TRANSFER || !anchorSigner || anchorSigner === myPub) {
     throw new Error('Security refusal: invalid gasless sponsor anchor transaction');
+  }
+  const myAddrClean = signer.address.plain().replace(/[- ]/g, '').toUpperCase();
+  const anchorRecipient = anchorTx.recipient?.plain
+    ? anchorTx.recipient.plain().replace(/[- ]/g, '').toUpperCase()
+    : '';
+  if (!anchorRecipient || anchorRecipient !== myAddrClean) {
+    throw new Error('Security refusal: gasless sponsor anchor recipient must match active user wallet');
   }
   if (!Array.isArray(anchorTx.mosaics) || anchorTx.mosaics.length !== 0) {
     throw new Error('Security refusal: gasless sponsor anchor must contain zero mosaics');
@@ -414,8 +433,12 @@ export function cosignGaslessL1Aggregate(
     throw new Error('Security refusal: gasless ExchangeOffer contains no legs');
   }
   for (const o of offers) {
-    if (Number(o.type) !== ExchangeOfferType.BUY_OFFER || u64ToBigInt(o.cost) <= BigInt(0)) {
-      throw new Error('Security refusal: gasless swap must exclusively buy XPX (BUY_OFFER)');
+    if (
+      Number(o.type) !== ExchangeOfferType.BUY_OFFER ||
+      u64ToBigInt(o.cost) <= BigInt(0) ||
+      u64ToBigInt(o.mosaicAmount) <= BigInt(0)
+    ) {
+      throw new Error('Security refusal: gasless swap must exclusively buy XPX with positive amounts');
     }
   }
 

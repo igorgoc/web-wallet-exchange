@@ -533,11 +533,11 @@
           <!-- Order Type Select -->
           <div class="type-toggle">
             <button 
-              v-for="t in ['Limit', 'Market']" 
+              v-for="t in (['Limit', 'Market'] as const)" 
               :key="t"
               class="type-btn"
               :class="{ active: orderType === t }"
-              @click="orderType = t"
+              @click="selectOrderType(t)"
             >
               {{ t }}
             </button>
@@ -556,6 +556,7 @@
                 :step="priceStep" 
                 :min="priceMin" 
                 class="form-input font-mono"
+                @input="userEditedLimitPrice = true"
               />
               <span class="unit">{{ quoteSymbol }}</span>
             </div>
@@ -819,12 +820,12 @@
           <!-- Limit / Market Pill Toggle -->
           <div class="type-toggle mb-2.5">
             <button 
-              v-for="t in ['Limit', 'Market']" 
+              v-for="t in (['Limit', 'Market'] as const)" 
               :key="t"
               type="button"
               class="type-btn text-xs py-1.5"
               :class="{ active: orderType === t }"
-              @click="orderType = t"
+              @click="selectOrderType(t)"
             >
               {{ t }}
             </button>
@@ -864,6 +865,7 @@
                 min="0" 
                 class="mobile-clean-input font-mono" 
                 placeholder="0.000000"
+                @input="userEditedLimitPrice = true"
               />
               <button type="button" class="stepper-btn" @click="stepPrice(1)">+</button>
             </div>
@@ -1442,6 +1444,9 @@ let syncInFlight = false;
 let syncQueued = false;
 let syncGeneration = 0;
 let balanceFetchSeq = 0;
+let candleFetchSeq = 0;
+let userEditedLimitPrice = false;
+let initialMidSyncedForPair = false;
 let lastDepthSig = '';
 let lastTradesSig = '';
 let lastOpenOrdersSig = '';
@@ -1565,11 +1570,10 @@ function removeToast(id: number) {
 }
 
 function snapToTick(val: number, tick: number): number {
-  if (!val || val <= 0) return 0;
-  const decimals = tick < 0.0000001 ? 8 : 6;
-  const factor = Math.round(1 / tick);
-  const roundedInt = Math.round(val * factor);
-  return parseFloat((roundedInt / factor).toFixed(decimals));
+  if (!Number.isFinite(val) || val <= 0 || !Number.isFinite(tick) || tick <= 0) return 0;
+  const decimals = tick >= 0.01 ? 2 : (tick < 0.0000001 ? 8 : 6);
+  const steps = Math.max(1, Math.round(val / tick));
+  return parseFloat((steps * tick).toFixed(decimals));
 }
 
 // Active Market Pair Selection (XPX/USDT, XPX/BNB, and 2-Hop Atomic BNB/USDT)
@@ -1646,7 +1650,7 @@ const fatFingerCheck = computed(() => {
   }
 
   const rounded = Number(effectiveWorse.toFixed(2));
-  if (effectiveWorse >= 15) {
+  if (rounded >= 15) {
     return {
       isFatFinger: true,
       severity: 'block' as const,
@@ -1657,7 +1661,7 @@ const fatFingerCheck = computed(() => {
       oracleFairPrice: oracleFair || 0,
     };
   }
-  if (effectiveWorse >= 5) {
+  if (rounded >= 5) {
     return {
       isFatFinger: true,
       severity: 'warn' as const,
@@ -1781,23 +1785,33 @@ function toggleExpandChart() {
 
 function stepPrice(direction: number) {
   const step = Number(priceStep.value) || (isTwoHopPair.value ? 0.01 : (isBnbPair.value ? 0.00000001 : 0.000001));
+  const minP = Number(priceMin.value) || step;
   const current = Number(orderPrice.value) || 0;
-  const next = Math.max(0, current + direction * step);
+  const next = Math.max(minP, current + direction * step);
+  userEditedLimitPrice = true;
   orderPrice.value = parseFloat(next.toFixed(priceDecimals.value));
 }
 
 function stepAmount(direction: number) {
   const current = Number(orderAmount.value) || 0;
-  const next = Math.max(0, current + direction);
-  orderAmount.value = next > 0 ? next : '';
+  const rawNext = Math.max(0, current + direction);
+  if (rawNext <= 0) {
+    orderAmount.value = '';
+    return;
+  }
+  orderAmount.value = isTwoHopPair.value
+    ? parseFloat(rawNext.toFixed(6))
+    : Math.max(1, Math.round(rawNext));
 }
 
 function formatCompactNumber(val: number | string): string {
   const n = Number(val);
-  if (!n || isNaN(n)) return '0';
-  if (n >= 1_000_000) return (n / 1_000_000).toFixed(1) + 'M';
-  if (n >= 1_000) return (n / 1_000).toFixed(1) + 'K';
-  return n.toLocaleString();
+  if (!Number.isFinite(n)) return '0';
+  const sign = n < 0 ? '-' : '';
+  const abs = Math.abs(n);
+  if (abs >= 1_000_000) return sign + (abs / 1_000_000).toFixed(1) + 'M';
+  if (abs >= 1_000) return sign + (abs / 1_000).toFixed(1) + 'K';
+  return sign + abs.toLocaleString();
 }
 
 const mobileDisplayedAsks = computed(() => {
@@ -1891,11 +1905,11 @@ const totalAvailableXpx = computed(() => {
 });
 
 const totalAvailableUsdt = computed(() => {
-  return parseFloat(onChainUsdt.value.toFixed(2));
+  return Math.floor(Math.max(0, onChainUsdt.value) * 1_000_000) / 1_000_000;
 });
 
 const totalAvailableBnb = computed(() => {
-  return parseFloat(onChainBnb.value.toFixed(6));
+  return Math.floor(Math.max(0, onChainBnb.value) * 1_000_000) / 1_000_000;
 });
 
 // Pillar 3: Gasless "0-XPX" First-Trade Eligibility (User holds < 1 XPX and is Buying XPX with USDT/BNB when sponsor is active)
@@ -2050,6 +2064,9 @@ watch(
 function switchPair(pair: 'XPX/USDT' | 'XPX/BNB' | 'BNB/USDT') {
   if (selectedPair.value === pair) return;
   syncGeneration++;
+  candleFetchSeq++;
+  userEditedLimitPrice = false;
+  initialMidSyncedForPair = false;
   selectedPair.value = pair;
   change24h.value = 0;
   bids.value = [];
@@ -2236,17 +2253,21 @@ const orderBookMidPrice = computed(() => {
 });
 
 const effectiveOrderPrice = computed(() => {
+  const minTick = isTwoHopPair.value ? 0.01 : (isBnbPair.value ? 0.00000001 : 0.000001);
   if (orderType.value === 'Market') {
     const basePrice = orderSide.value === 'buy' ? bestAskPrice.value : bestBidPrice.value;
-    return orderSide.value === 'buy' ? basePrice * 1.05 : Math.max(0.000001, basePrice * 0.95);
+    return orderSide.value === 'buy' ? basePrice * 1.05 : Math.max(minTick, basePrice * 0.95);
   }
-  return orderPrice.value || (isBnbPair.value ? (pancakeOracle.value?.priceBnb || 0.00000014) : (pancakeOracle.value?.priceUsdt || 0.000076));
+  const lp = Number(orderPrice.value);
+  if (Number.isFinite(lp) && lp > 0) return lp;
+  if (isTwoHopPair.value) return bftOracle.value?.markPrice || 575.0;
+  return isBnbPair.value ? (pancakeOracle.value?.priceBnb || 0.00000014) : (pancakeOracle.value?.priceUsdt || 0.000076);
 });
 
 const tickGroupMultiplier = ref<number>(1);
 const tickGroupOptions = computed(() => {
-  const baseTick = isBnbPair.value ? 0.00000001 : 0.000001;
-  const dec = isBnbPair.value ? 8 : 6;
+  const baseTick = isTwoHopPair.value ? 0.1 : (isBnbPair.value ? 0.00000001 : 0.000001);
+  const dec = isTwoHopPair.value ? 2 : (isBnbPair.value ? 8 : 6);
   return [1, 5, 10, 50].map((mult) => ({
     mult,
     label: (baseTick * mult).toFixed(dec),
@@ -2296,17 +2317,24 @@ function triggerDepthFlash(newAsks: OrderBookEntry[], newBids: OrderBookEntry[])
 function groupOrderBookRows(rows: OrderBookEntry[], side: 'ask' | 'bid'): OrderBookEntry[] {
   const mult = tickGroupMultiplier.value;
   if (mult <= 1 || rows.length === 0) return rows;
-  const baseTick = isBnbPair.value ? 0.00000001 : 0.000001;
+  const baseTick = isTwoHopPair.value ? 0.1 : (isBnbPair.value ? 0.00000001 : 0.000001);
+  const dec = isTwoHopPair.value ? 2 : (isBnbPair.value ? 8 : 6);
   const step = baseTick * mult;
   const buckets = new Map<string, OrderBookEntry>();
   for (const r of rows) {
-    const bucketIdx = side === 'ask' ? Math.ceil(r.price / step - 1e-12) : Math.floor(r.price / step + 1e-12);
-    const bucketPrice = Number((bucketIdx * step).toFixed(8));
-    const key = bucketPrice.toFixed(8);
+    if (!Number.isFinite(r.price) || r.price <= 0) continue;
+    const rawBucketIdx = side === 'ask' ? Math.ceil(r.price / step - 1e-12) : Math.floor(r.price / step + 1e-12);
+    const bucketIdx = Math.max(1, rawBucketIdx);
+    const bucketPrice = Number((bucketIdx * step).toFixed(dec));
+    const key = bucketPrice.toFixed(dec);
     const existing = buckets.get(key);
     if (existing) {
-      existing.amount += r.amount;
-      existing.total = existing.price * existing.amount;
+      const nextAmt = existing.amount + r.amount;
+      buckets.set(key, {
+        ...existing,
+        amount: nextAmt,
+        total: bucketPrice * nextAmt,
+      });
     } else {
       buckets.set(key, {
         ...r,
@@ -2410,6 +2438,7 @@ const countdownNowMs = ref<number>(Date.now());
 let countdownTickTimer: any = null;
 let pendingTxPollTimer: any = null;
 let pendingTxPollInFlight = false;
+let pendingTxPollQueued = false;
 
 function getPendingTxStorageKey(): string {
   const rawAddr = (activeAccount.value?.address || '').replace(/[- ]/g, '').toUpperCase();
@@ -2553,13 +2582,18 @@ function dismissPendingL1Tx(txHash: string) {
 }
 
 async function pollPendingL1Txs() {
-  if (pendingTxPollInFlight || !clobApiBase.value) return;
+  if (!clobApiBase.value) return;
+  if (pendingTxPollInFlight) {
+    pendingTxPollQueued = true;
+    return;
+  }
   const active = pendingL1Txs.value.filter((t) => t.stage === 'broadcasting' || t.stage === 'unconfirmed');
   if (active.length === 0) {
-    stopPendingTxTimers();
+    if (!hasActiveUnconfirmedTxs()) stopPendingTxTimers();
     return;
   }
   pendingTxPollInFlight = true;
+  pendingTxPollQueued = false;
   let anyConfirmed = false;
   try {
     await Promise.all(
@@ -2625,6 +2659,10 @@ async function pollPendingL1Txs() {
     }
   } finally {
     pendingTxPollInFlight = false;
+    if (pendingTxPollQueued && hasActiveUnconfirmedTxs()) {
+      pendingTxPollQueued = false;
+      pollPendingL1Txs().catch(() => {});
+    }
   }
 }
 
@@ -2713,7 +2751,8 @@ const displayedOpenOrders = computed<OpenOrder[]>(() => {
 
     pendingRows.push({
       id: `tx-${tx.txHash.slice(0, 8)}`,
-      type: tx.kind === 'hybrid' ? 'L1 Limit (Rest)' : 'L1 Limit',
+      pair: activePairParam,
+      type: 'Limit',
       side: sideLabel,
       price: tx.price,
       amount: restingAmt,
@@ -2779,37 +2818,74 @@ function shortAddress(addr: string) {
   return addr.slice(0, 6) + '...' + addr.slice(-4);
 }
 
+function selectOrderType(t: 'Limit' | 'Market') {
+  orderType.value = t;
+  if (t === 'Limit') {
+    userEditedLimitPrice = false;
+    useMidPrice();
+  }
+}
+
 function setOrderPrice(p: number | string | any) {
   const num = typeof p === 'number' ? p : parseFloat(String(p));
-  if (Number.isFinite(num)) {
+  if (Number.isFinite(num) && num > 0) {
+    userEditedLimitPrice = true;
     orderPrice.value = parseFloat(num.toFixed(priceDecimals.value));
   }
 }
 
 function useMidPrice() {
   const spot = isTwoHopPair.value
-    ? (bftOracle.value?.markPrice || 575.0)
-    : (isBnbPair.value ? (pancakeOracle.value?.priceBnb || 0.00000014) : (pancakeOracle.value?.priceUsdt || 0.000076));
-  const bestBid = bids.value.length ? Number(bids.value[0].price || 0) : spot * 0.99;
-  const bestAsk = asks.value.length ? Number(asks.value[0].price || 0) : spot * 1.01;
-  const mid = (bestBid + bestAsk) / 2;
-  orderPrice.value = parseFloat(mid.toFixed(priceDecimals.value));
+    ? (bftOracle.value?.markPrice || currentPrice.value || 575.0)
+    : (isBnbPair.value ? (pancakeOracle.value?.priceBnb || currentPrice.value || 0.00000014) : (pancakeOracle.value?.priceUsdt || currentPrice.value || 0.000076));
+  const hasBid = bids.value.length > 0 && Number(bids.value[0].price) > 0;
+  const hasAsk = asks.value.length > 0 && Number(asks.value[0].price) > 0;
+  const mid = hasBid && hasAsk
+    ? (Number(bids.value[0].price) + Number(asks.value[0].price)) / 2
+    : hasBid
+      ? Number(bids.value[0].price)
+      : hasAsk
+        ? Number(asks.value[0].price)
+        : spot;
+  if (Number.isFinite(mid) && mid > 0) {
+    orderPrice.value = parseFloat(mid.toFixed(priceDecimals.value));
+  }
 }
 
 function setAmountPct(pct: number) {
   const effectivePrice = effectiveOrderPrice.value || (isTwoHopPair.value ? (bftOracle.value?.markPrice || 575.0) : (isBnbPair.value ? (pancakeOracle.value?.priceBnb || 0.00000014) : (pancakeOracle.value?.priceUsdt || 0.000076)));
+  if (!Number.isFinite(effectivePrice) || effectivePrice <= 0) return;
   if (orderSide.value === 'buy') {
-    const totalQuote = (isBnbPair.value ? totalAvailableBnb.value : totalAvailableUsdt.value) * (pct / 100);
+    const availQuote = isBnbPair.value ? totalAvailableBnb.value : totalAvailableUsdt.value;
+    if (!Number.isFinite(availQuote) || availQuote <= 0) {
+      orderAmount.value = '';
+      return;
+    }
+    const targetQuote = availQuote * (pct / 100);
     if (isTwoHopPair.value) {
-      orderAmount.value = parseFloat(Math.max(0.0001, totalQuote / effectivePrice).toFixed(6));
+      const flooredBnb = Math.floor((targetQuote / effectivePrice) * 1_000_000) / 1_000_000;
+      orderAmount.value = flooredBnb >= 0.0001 ? flooredBnb : '';
     } else {
-      orderAmount.value = Math.max(1, Math.floor(totalQuote / effectivePrice));
+      const flooredXpx = Math.floor(targetQuote / effectivePrice);
+      orderAmount.value = flooredXpx >= 1 ? flooredXpx : '';
     }
   } else {
     if (isTwoHopPair.value) {
-      orderAmount.value = parseFloat((totalAvailableBnb.value * (pct / 100)).toFixed(6));
+      const availBnb = totalAvailableBnb.value;
+      if (!Number.isFinite(availBnb) || availBnb <= 0) {
+        orderAmount.value = '';
+        return;
+      }
+      const flooredBnb = Math.floor((availBnb * (pct / 100)) * 1_000_000) / 1_000_000;
+      orderAmount.value = flooredBnb >= 0.0001 ? flooredBnb : '';
     } else {
-      orderAmount.value = Math.max(1, Math.floor(totalAvailableXpx.value * (pct / 100)));
+      const availXpx = totalAvailableXpx.value;
+      if (!Number.isFinite(availXpx) || availXpx <= 0) {
+        orderAmount.value = '';
+        return;
+      }
+      const flooredXpx = Math.floor(availXpx * (pct / 100));
+      orderAmount.value = flooredXpx >= 1 ? flooredXpx : '';
     }
   }
 }
@@ -2824,13 +2900,18 @@ const pendingOrderId = ref<number | string | null>(null);
 // 20-minute Inactivity Session Timeout (1,200,000 ms) across all networks
 const PASSWORD_EXPIRY_MS = 20 * 60 * 1000;
 let sessionTimer: any = null;
+let unlockedSessionAddr: string | null = null;
 
 function setTradingSessionKey(priv: string) {
   sessionTradingPrivateKey.value = priv;
   const rawAddr = (activeAccount.value?.address || '').replace(/[- ]/g, '').toUpperCase();
+  if (unlockedSessionAddr && unlockedSessionAddr !== rawAddr) {
+    sessionStorage.removeItem('_clob_testnet_key_' + unlockedSessionAddr);
+  }
   // Persist strictly to sessionStorage for page reloads during active browser session (never in persistent localStorage)
   if (rawAddr) {
     sessionStorage.setItem('_clob_testnet_key_' + rawAddr, priv);
+    unlockedSessionAddr = rawAddr;
   }
   // Enforce 20-minute inactivity session expiration across all networks
   if (sessionTimer) {
@@ -2838,7 +2919,7 @@ function setTradingSessionKey(priv: string) {
   }
   sessionTimer = setTimeout(() => {
     lockTradingSession();
-    showToast('Trading Session Expired', 'Session expired after 20 minutes of inactivity. Please enter password to trade again.', 'info', 4000);
+    showToast('Session Locked', 'Trading session locked after 20 minutes of inactivity.', 'info', 4000);
   }, PASSWORD_EXPIRY_MS);
 }
 
@@ -2855,6 +2936,10 @@ function lockTradingSession() {
   if (sessionTimer) {
     clearTimeout(sessionTimer);
     sessionTimer = null;
+  }
+  if (unlockedSessionAddr) {
+    sessionStorage.removeItem('_clob_testnet_key_' + unlockedSessionAddr);
+    unlockedSessionAddr = null;
   }
   const rawAddr = (activeAccount.value?.address || '').replace(/[- ]/g, '').toUpperCase();
   if (rawAddr) {
@@ -2910,14 +2995,14 @@ function getSignerAccount(): any {
     }
   }
 
-  // Resolve active session key from sessionStorage if available
+  // Resolve active session key from sessionStorage if available (always re-arming 20-min timer)
   const rawAddr = (activeAccount.value.address || '').replace(/[- ]/g, '').toUpperCase();
   const stored = sessionStorage.getItem('_clob_testnet_key_' + rawAddr);
   if (stored) {
     try {
       const acc = Account.createFromPrivateKey(stored, netId, 1);
       if (acc.publicKey.toLowerCase() === activeAccount.value.publicKey.toLowerCase()) {
-        sessionTradingPrivateKey.value = stored;
+        setTradingSessionKey(stored);
         return acc;
       }
     } catch (_) {}
@@ -3061,8 +3146,10 @@ async function submitOrder() {
   if (isSubmitting.value) return;
   const tick = isTwoHopPair.value ? 0.01 : (isBnbPair.value ? 0.00000001 : 0.000001);
   const fallbackMid = currentPrice.value || (isTwoHopPair.value ? (bftOracle.value?.markPrice || 575.0) : (isBnbPair.value ? (pancakeOracle.value?.priceBnb || 0.00000014) : (pancakeOracle.value?.priceUsdt || 0.000076)));
-  const marketBuySweep = snapToTick((bestAskPrice.value || fallbackMid) * 1.05, tick);
-  const marketSellSweep = snapToTick(Math.max(tick, (bestBidPrice.value || fallbackMid) * 0.95), tick);
+  const rawAsk = Number(bestAskPrice.value) || Number(fallbackMid) || tick;
+  const rawBid = Number(bestBidPrice.value) || Number(fallbackMid) || tick;
+  const marketBuySweep = Math.max(tick, snapToTick(rawAsk * 1.05, tick));
+  const marketSellSweep = Math.max(tick, snapToTick(Math.max(tick, rawBid * 0.95), tick));
   const currentExecPrice = orderType.value === 'Market'
     ? (orderSide.value === 'buy' ? marketBuySweep : marketSellSweep)
     : snapToTick(orderPrice.value, tick);
@@ -3279,6 +3366,7 @@ function prefillEditL1Order(order: any) {
   if (!order) return;
   orderSide.value = String(order.side || '').toLowerCase() === 'sell' ? 'sell' : 'buy';
   orderType.value = 'Limit';
+  userEditedLimitPrice = true;
   orderPrice.value = Number(order.price) || orderPrice.value;
   orderAmount.value = isTwoHopPair.value
     ? (Number(order.amount) || orderAmount.value)
@@ -3392,6 +3480,7 @@ async function cancelAllOrders() {
   }
 
   if (isNativeL1Mode.value) {
+    const pairAtStart = (selectedPair.value || 'XPX/USDT').toLowerCase().replace('/', '_');
     const snapshot = [...myOpenOrders.value];
     if (snapshot.length === 0) return;
     cancellingAllOrders.value = true;
@@ -3402,7 +3491,7 @@ async function cancelAllOrders() {
         const stillOpen = myOpenOrders.value.some((o) => String(o.id) === String(ord.id));
         if (!stillOpen) continue;
         try {
-          const ok = await cancelOrder(ord.id, ord.pair, { silent: true });
+          const ok = await cancelOrder(ord.id, ord.pair || pairAtStart, { silent: true });
           if (ok) cancelled += 1;
           else failed += 1;
         } catch (_) {
@@ -3504,7 +3593,7 @@ function loadCandlesToChart() {
     priceFormat: {
       type: 'price',
       precision: priceDecimals.value,
-      minMove: isBnbPair.value ? 0.00000001 : 0.000001,
+      minMove: isTwoHopPair.value ? 0.01 : (isBnbPair.value ? 0.00000001 : 0.000001),
     },
   });
 
@@ -3520,12 +3609,16 @@ function loadCandlesToChart() {
 async function fetchRealCandles(tf?: ChartInterval) {
   if (!clobApiBase.value) return;
   const targetTf = tf || activeInterval.value;
-  const pairParam = selectedPair.value.toLowerCase().replace('/', '_');
+  const pairAtStart = selectedPair.value;
+  const pairParam = pairAtStart.toLowerCase().replace('/', '_');
+  const reqSeq = ++candleFetchSeq;
   const endpoint = `${clobApiBase.value}/api/l1-exchange/candles?pair=${pairParam}&interval=${targetTf}&limit=200`;
   try {
     const res = await fetch(endpoint);
+    if (selectedPair.value !== pairAtStart || reqSeq !== candleFetchSeq) return;
     if (res.ok) {
       const data = await res.json();
+      if (selectedPair.value !== pairAtStart || reqSeq !== candleFetchSeq) return;
       if (data.ok && Array.isArray(data.candles) && data.candles.length > 0) {
         candleData[targetTf] = data.candles.map((c: any) => ({
           time: c.time as UTCTimestamp,
@@ -3584,8 +3677,11 @@ function initTradingViewChart() {
   if (!container) return;
 
   if (chart) {
+    chartOrderLines = [];
     chart.remove();
     chart = null;
+    candleSeries = null;
+    volumeSeries = null;
   }
 
   const rect = container.getBoundingClientRect();
@@ -3646,7 +3742,7 @@ function initTradingViewChart() {
     priceFormat: {
       type: 'price',
       precision: priceDecimals.value,
-      minMove: isBnbPair.value ? 0.00000001 : 0.000001,
+      minMove: isTwoHopPair.value ? 0.01 : (isBnbPair.value ? 0.00000001 : 0.000001),
     },
   });
 
@@ -3735,7 +3831,7 @@ function syncChartOrderLines() {
         lineWidth: 1,
         lineStyle: 2, // Dashed
         axisLabelVisible: true,
-        title: `${isBuy ? 'BUY' : 'SELL'} ${Number(ord.amount || 0).toLocaleString()} XPX`,
+        title: `${isBuy ? 'BUY' : 'SELL'} ${formatBaseQty(Number(ord.amount || 0))} ${baseSymbol.value}`,
       });
       chartOrderLines.push(line);
     } catch (_) {}
@@ -3808,6 +3904,11 @@ function applyDepthPayload(data: any, pairParam: string) {
     triggerDepthFlash(parsedAsks, parsedBids);
     bids.value = parsedBids;
     asks.value = parsedAsks;
+    // Automatically align Limit price to live orderbook mid on first book arrival for the active pair
+    if (orderType.value === 'Limit' && !userEditedLimitPrice && !initialMidSyncedForPair && (parsedBids.length > 0 || parsedAsks.length > 0)) {
+      initialMidSyncedForPair = true;
+      useMidPrice();
+    }
   }
 }
 
@@ -4178,8 +4279,11 @@ onUnmounted(() => {
     resizeObserver = null;
   }
   if (chart) {
+    chartOrderLines = [];
     chart.remove();
     chart = null;
+    candleSeries = null;
+    volumeSeries = null;
   }
   if (pollTimer) clearInterval(pollTimer);
 });
