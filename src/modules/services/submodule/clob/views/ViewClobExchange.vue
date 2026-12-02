@@ -73,7 +73,7 @@
         </div>
         <div class="stat-item mobile-hide">
           <span class="stat-lbl">24h Volume</span>
-          <span class="stat-val font-mono">{{ volume24h.toLocaleString() }} {{ baseSymbol }}</span>
+          <span class="stat-val font-mono">{{ formatBaseQty(volume24h) }} {{ baseSymbol }}</span>
         </div>
       </div>
 
@@ -81,7 +81,7 @@
         <!-- User Active Wallet & Main Wallet Direct L1 Balances (Desktop) -->
         <div class="wallet-balance-area font-mono mobile-hide" v-if="activeAccount">
           <template v-if="isOnChainFetched">
-            <span class="bal-val text-emerald-400" title="Main Wallet XPX (Direct L1)">{{ totalAvailableXpx.toLocaleString(undefined, { minimumFractionDigits: 0, maximumFractionDigits: 2 }) }} XPX</span>
+            <span class="bal-val text-emerald-400" title="Main Wallet XPX (Direct L1, 1 XPX reserved for gas)">{{ totalAvailableXpx.toLocaleString(undefined, { maximumFractionDigits: 0 }) }} XPX</span>
             <span class="bal-sep">•</span>
             <span v-if="isBnbPair || isTwoHopPair" class="bal-val text-emerald-400" title="Main Wallet BNB (Direct L1)">{{ totalAvailableBnb.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 4 }) }} BNB</span>
             <span v-if="isTwoHopPair" class="bal-sep">•</span>
@@ -215,7 +215,7 @@
                       {{ order.side }}
                     </td>
                     <td class="font-mono">{{ formatCleanPrice(order.price) }}</td>
-                    <td class="font-mono">{{ order.amount.toLocaleString() }}</td>
+                    <td class="font-mono">{{ formatBaseQty(order.amount) }}</td>
                     <td class="font-mono">{{ order.filled || '0%' }}</td>
                     <td class="text-right">
                       <button
@@ -256,7 +256,7 @@
                       {{ trade.side }}
                     </td>
                     <td class="font-mono">{{ formatCleanPrice(trade.price) }}</td>
-                    <td class="font-mono">{{ trade.amount.toLocaleString() }}</td>
+                    <td class="font-mono">{{ formatBaseQty(trade.amount) }}</td>
                     <td class="font-mono text-right">{{ formatCleanTotal(trade.price * trade.amount) }}</td>
                   </tr>
                   <tr v-if="myTrades.length === 0">
@@ -328,7 +328,7 @@
               >
                 <div class="ob-depth-bar" :style="{ width: calcDepth(ask.amount, maxAskDepth) + '%' }"></div>
                 <span class="ob-cell font-mono">{{ formatCleanPrice(ask.price) }}</span>
-                <span class="ob-cell font-mono text-right">{{ ask.amount.toLocaleString() }}</span>
+                <span class="ob-cell font-mono text-right">{{ formatBaseQty(ask.amount) }}</span>
                 <span class="ob-cell font-mono text-right">{{ formatCleanTotal(ask.total) }}</span>
               </div>
               <div v-if="displayedAsks.length === 0" class="empty-state py-4 text-xs">No asks available</div>
@@ -362,7 +362,7 @@
               >
                 <div class="ob-depth-bar" :style="{ width: calcDepth(bid.amount, maxBidDepth) + '%' }"></div>
                 <span class="ob-cell font-mono">{{ formatCleanPrice(bid.price) }}</span>
-                <span class="ob-cell font-mono text-right">{{ bid.amount.toLocaleString() }}</span>
+                <span class="ob-cell font-mono text-right">{{ formatBaseQty(bid.amount) }}</span>
                 <span class="ob-cell font-mono text-right">{{ formatCleanTotal(bid.total) }}</span>
               </div>
               <div v-if="displayedBids.length === 0" class="empty-state py-4 text-xs">No bids available</div>
@@ -395,7 +395,7 @@
                 <span class="font-mono font-medium" :class="trade.side === 'buy' ? 'text-emerald-400' : 'text-rose-400'">
                   {{ formatCleanPrice(trade.price) }}
                 </span>
-                <span class="font-mono text-right text-slate-200">{{ trade.amount.toLocaleString() }}</span>
+                <span class="font-mono text-right text-slate-200">{{ formatBaseQty(trade.amount) }}</span>
                 <span class="font-mono text-right text-slate-400 text-xs">{{ trade.time }}</span>
               </div>
               <div v-if="trades.length === 0" class="empty-state py-8">No recent market trades</div>
@@ -496,10 +496,11 @@
               <input 
                 type="number" 
                 v-model="orderAmount" 
-                step="any" 
+                :step="isTwoHopPair ? 'any' : '1'" 
                 :min="isTwoHopPair ? 0.0001 : 1" 
                 placeholder="0" 
                 class="form-input font-mono"
+                @blur="normalizeOrderAmountInput"
               />
               <span class="unit">{{ baseSymbol }}</span>
             </div>
@@ -519,7 +520,7 @@
 
           <!-- Pillar 3: Gasless 0-XPX Onboarding Banner -->
           <div v-if="isGaslessEligible" class="mb-2 px-2.5 py-1.5 rounded bg-cyan-950/50 border border-cyan-500/35 text-[11px] text-cyan-200">
-            ⚡ <strong>Gasless Onboarding Active:</strong> 0 XPX needed — network gas is sponsored (0.25 XPX deducted from your trade).
+            ⚡ <strong>Gasless Onboarding Active:</strong> 0 XPX needed — network gas is sponsored (1 XPX deducted from your trade).
           </div>
 
           <!-- Pillar 1: Inline Fat-Finger Protection Alert -->
@@ -680,7 +681,7 @@
             <div v-if="activeAccount" class="flex items-center gap-1.5 min-w-0 truncate">
               <span class="text-slate-400">Wallet:</span>
               <template v-if="isOnChainFetched">
-                <span class="text-emerald-400 font-mono font-bold">{{ totalAvailableXpx.toLocaleString(undefined, { maximumFractionDigits: 2 }) }} XPX</span>
+                <span class="text-emerald-400 font-mono font-bold">{{ totalAvailableXpx.toLocaleString(undefined, { maximumFractionDigits: 0 }) }} XPX</span>
                 <span class="text-slate-600">•</span>
                 <span v-if="isBnbPair || isTwoHopPair" class="text-emerald-400 font-mono font-bold">{{ totalAvailableBnb.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 4 }) }} BNB</span>
                 <span v-if="!isBnbPair" class="text-emerald-400 font-mono font-bold">${{ totalAvailableUsdt.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 }) }} USDT</span>
@@ -820,10 +821,11 @@
               <input 
                 type="number" 
                 v-model="orderAmount" 
-                step="any" 
+                :step="isTwoHopPair ? 'any' : '1'" 
                 :min="isTwoHopPair ? 0.0001 : 1" 
                 placeholder="0" 
                 class="mobile-clean-input font-mono"
+                @blur="normalizeOrderAmountInput"
               />
               <button type="button" class="stepper-btn" @click="stepAmount(isTwoHopPair ? 0.001 : 100)">+</button>
             </div>
@@ -840,7 +842,7 @@
             ⚡ <strong>2-Hop Atomic:</strong> {{ orderSide === 'buy' ? 'USDT → XPX → BNB' : 'BNB → XPX → USDT' }} (1 Sig, 1 Block)
           </div>
           <div v-if="isGaslessEligible" class="mb-2 px-2.5 py-1.5 rounded bg-cyan-950/50 border border-cyan-500/35 text-[11px] text-cyan-200">
-            ⚡ <strong>Gasless First-Trade:</strong> 0 XPX needed (0.25 XPX fee from trade).
+            ⚡ <strong>Gasless First-Trade:</strong> 0 XPX needed (1 XPX fee from trade).
           </div>
           <div
             v-if="fatFingerCheck.isFatFinger"
@@ -957,7 +959,7 @@
             <div v-for="order in myOpenOrders.slice(0, 2)" :key="order.id" class="px-3 py-2 flex justify-between items-center text-xs">
               <div>
                 <span :class="order.side === 'Buy' ? 'text-emerald-400 font-bold' : 'text-rose-400 font-bold'">{{ order.side }}</span>
-                <span class="ml-1 text-slate-200 font-mono">{{ order.amount.toLocaleString() }} {{ baseSymbol }}</span>
+                <span class="ml-1 text-slate-200 font-mono">{{ formatBaseQty(order.amount) }} {{ baseSymbol }}</span>
                 <span class="text-slate-400 ml-1 font-mono">@ {{ formatCleanPrice(order.price) }}</span>
               </div>
               <button type="button" class="cancel-btn text-[10px] py-1 px-3" @click="cancelOrder(order.id)">Cancel</button>
@@ -994,7 +996,7 @@
             >
               <div class="ob-depth-bar" :style="{ width: calcDepth(ask.amount, maxAskDepth) + '%' }"></div>
               <span class="ob-cell font-mono text-rose-400 font-bold text-xs">{{ formatCleanPrice(ask.price) }}</span>
-              <span class="ob-cell font-mono text-right text-slate-300 text-xs">{{ ask.amount.toLocaleString() }}</span>
+              <span class="ob-cell font-mono text-right text-slate-300 text-xs">{{ formatBaseQty(ask.amount) }}</span>
               <span class="ob-cell font-mono text-right text-slate-400 text-xs">{{ (ask.price * ask.amount).toFixed(2) }}</span>
             </div>
             <div v-if="asks.length === 0" class="empty-state py-4 text-xs">No asks available</div>
@@ -1017,7 +1019,7 @@
             >
               <div class="ob-depth-bar" :style="{ width: calcDepth(bid.amount, maxBidDepth) + '%' }"></div>
               <span class="ob-cell font-mono text-emerald-400 font-bold text-xs">{{ formatCleanPrice(bid.price) }}</span>
-              <span class="ob-cell font-mono text-right text-slate-300 text-xs">{{ bid.amount.toLocaleString() }}</span>
+              <span class="ob-cell font-mono text-right text-slate-300 text-xs">{{ formatBaseQty(bid.amount) }}</span>
               <span class="ob-cell font-mono text-right text-slate-400 text-xs">{{ (bid.price * bid.amount).toFixed(2) }}</span>
             </div>
             <div v-if="bids.length === 0" class="empty-state py-4 text-xs">No bids available</div>
@@ -1080,7 +1082,7 @@
                     </div>
                     <div class="mobile-order-field">
                       <span class="field-lbl">Amount</span>
-                      <span class="field-val font-mono">{{ order.amount.toLocaleString() }}</span>
+                      <span class="field-val font-mono">{{ formatBaseQty(order.amount) }}</span>
                     </div>
                     <div class="mobile-order-field">
                       <span class="field-lbl">Filled</span>
@@ -1111,7 +1113,7 @@
                   </div>
                   <div class="flex justify-between items-center text-xs mt-1">
                     <span class="text-slate-300 font-mono">{{ formatCleanPrice(trade.price) }} {{ quoteSymbol }}</span>
-                    <span class="text-slate-200 font-mono">{{ trade.amount.toLocaleString() }} XPX</span>
+                    <span class="text-slate-200 font-mono">{{ formatBaseQty(trade.amount) }} {{ baseSymbol }}</span>
                   </div>
                   <div class="text-right text-[11px] text-slate-400 font-mono mt-1">
                     Total: {{ formatCleanTotal(trade.price * trade.amount) }} {{ quoteSymbol }}
@@ -1452,6 +1454,29 @@ function formatCleanTotal(val: number | string | any): string {
   return isBnbPair.value ? num.toFixed(6) : num.toFixed(2);
 }
 
+// Whole-integer XPX display for XPX/USDT & XPX/BNB; keep decimals only for BNB/USDT (2-hop)
+function formatBaseQty(val: number | string | any): string {
+  const num = typeof val === 'number' ? val : parseFloat(String(val));
+  if (!Number.isFinite(num) || num <= 0) return '0';
+  if (isTwoHopPair.value) {
+    return num.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 6 });
+  }
+  return Math.round(num).toLocaleString(undefined, { maximumFractionDigits: 0 });
+}
+
+function roundUpWholeXpx(val: number): number {
+  if (!Number.isFinite(val) || val <= 0) return 0;
+  return Math.ceil(val);
+}
+
+function normalizeOrderAmountInput() {
+  if (isTwoHopPair.value) return;
+  const raw = Number(orderAmount.value);
+  if (!Number.isFinite(raw) || raw <= 0) return;
+  const rounded = Math.max(1, Math.round(raw));
+  if (rounded !== raw) orderAmount.value = rounded;
+}
+
 
 const obTab = ref<'book' | 'trades'>('book');
 const activeTab = ref<'orders' | 'myTrades'>('orders');
@@ -1611,7 +1636,7 @@ const onChainBnb = ref<number>(0);
 const isOnChainFetched = ref<boolean>(false);
 
 const totalAvailableXpx = computed(() => {
-  return Math.max(0, parseFloat((onChainXpx.value - 0.2).toFixed(6))); // Reserve 0.2 XPX for L1 network gas
+  return Math.floor(Math.max(0, onChainXpx.value - 1)); // Whole XPX; reserve 1 XPX for L1 network gas
 });
 
 const totalAvailableUsdt = computed(() => {
@@ -1622,14 +1647,14 @@ const totalAvailableBnb = computed(() => {
   return parseFloat(onChainBnb.value.toFixed(6));
 });
 
-// Pillar 3: Gasless "0-XPX" First-Trade Eligibility (User holds < 0.25 XPX and is Buying XPX with USDT/BNB)
+// Pillar 3: Gasless "0-XPX" First-Trade Eligibility (User holds < 1 XPX and is Buying XPX with USDT/BNB)
 const isGaslessEligible = computed(() => {
   return Boolean(
     activeAccount.value &&
     isOnChainFetched.value &&
     !isTwoHopPair.value &&
     orderSide.value === 'buy' &&
-    onChainXpx.value < 0.25
+    onChainXpx.value < 1
   );
 });
 
@@ -2065,15 +2090,15 @@ const maxOrderAmountDisplay = computed(() => {
   }
 });
 
-// Estimated Fee Display (Native L1 Network Gas / Gasless Sponsor Fee)
+// Estimated Fee Display (Always rounded UP to whole integer XPX: e.g. 0.25 -> 1 XPX, 1.60 -> 2 XPX)
 const estimatedFeeDisplay = computed(() => {
   if (isGaslessEligible.value) {
-    return '0.25 XPX (Gasless Sponsor from trade)';
+    return `${roundUpWholeXpx(1)} XPX (Gasless Sponsor from trade)`;
   }
   if (isTwoHopPair.value) {
-    return '~0.23 XPX (1-Block 2-Hop L1 Gas)';
+    return `${roundUpWholeXpx(0.45)} XPX max (1-Block 2-Hop L1 Gas)`;
   }
-  return '~0.15 XPX (0% DEX Protocol Fee)';
+  return `${roundUpWholeXpx(0.28)} XPX max (0% DEX Protocol Fee)`;
 });
 
 // User's own executed fills from trade stream
@@ -2363,7 +2388,13 @@ async function submitOrder() {
   if (orderType.value === 'Limit') {
     orderPrice.value = currentExecPrice;
   }
-  let currentExecAmount = parseFloat(Number(orderAmount.value).toFixed(6));
+  // Enforce whole integer XPX on XPX/USDT & XPX/BNB; keep decimals on BNB/USDT
+  let currentExecAmount = isTwoHopPair.value
+    ? parseFloat(Number(orderAmount.value).toFixed(6))
+    : Math.max(0, Math.round(Number(orderAmount.value)));
+  if (!isTwoHopPair.value && currentExecAmount > 0 && currentExecAmount !== Number(orderAmount.value)) {
+    orderAmount.value = currentExecAmount;
+  }
 
   // Protect against slippage rounding exceeding available quote balance on Market Buy
   if (orderType.value === 'Market' && orderSide.value === 'buy') {
@@ -2442,7 +2473,7 @@ async function submitOrder() {
           const latTag = subRes.broadcastLatencyMs ? ` [${subRes.broadcastLatencyMs}ms]` : '';
           showToast(
             '⚡ Gasless 0-XPX Trade Confirmed!',
-            `Bought ~${Number(gQuote.netReceivedXpxFloat || 0).toFixed(2)} net XPX with 0 XPX in wallet (0.25 XPX gas sponsored by 2-of-3 BFT)${latTag}.`,
+            `Bought ~${Math.round(Number(gQuote.netReceivedXpxFloat || 0)).toLocaleString()} net XPX with 0 XPX in wallet (1 XPX gas sponsored)${latTag}.`,
             'success',
             8000,
             subRes.hash
@@ -2512,7 +2543,9 @@ function prefillEditL1Order(order: any) {
   orderSide.value = String(order.side || '').toLowerCase() === 'sell' ? 'sell' : 'buy';
   orderType.value = 'Limit';
   orderPrice.value = Number(order.price) || orderPrice.value;
-  orderAmount.value = Number(order.amount) || orderAmount.value;
+  orderAmount.value = isTwoHopPair.value
+    ? (Number(order.amount) || orderAmount.value)
+    : Math.max(1, Math.round(Number(order.amount) || Number(orderAmount.value) || 1));
   showToast(
     'Edit L1 Order (1-Block Atomic Replace)',
     `Adjust price or size and click ${orderSide.value === 'buy' ? 'Buy' : 'Sell'} to replace this order in 1 single signature & 1 block.`,
