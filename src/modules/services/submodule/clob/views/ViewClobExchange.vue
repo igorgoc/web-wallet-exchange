@@ -106,7 +106,7 @@
           class="mobile-faucet-btn" 
           @click="claimFaucet" 
           :disabled="isClaimingFaucet"
-          title="Claim free testnet XPX & USDT"
+          title="Claim free testnet XPX, USDT & BNB"
         >
           <span class="faucet-drop" :class="{ 'spin-pulse': isClaimingFaucet }">💧</span>
           <span class="faucet-txt">{{ isClaimingFaucet ? 'Claiming...' : 'Faucet' }}</span>
@@ -2268,9 +2268,7 @@ async function claimFaucet() {
     return;
   }
   const pubKey = activeAccount.value?.publicKey;
-  const targetAddr = (hasSmartTradingAccount.value && tradingAccountAddress.value)
-    ? tradingAccountAddress.value
-    : activeAccount.value?.address;
+  const targetAddr = activeAccount.value?.address;
   if (!pubKey && !targetAddr) {
     showToast(
       'Wallet Required',
@@ -2284,15 +2282,13 @@ async function claimFaucet() {
   isClaimingFaucet.value = true;
   showToast(
     'Requesting Faucet...',
-    hasSmartTradingAccount.value
-      ? 'Sending testnet coins directly to your Smart Trading Account on Sirius Testnet 2...'
-      : 'Broadcasting on-chain transfer on Sirius Testnet 2. Please wait for block confirmation...',
+    'Sending 50 XPX, 100 USDT & 0.1 BNB directly to your Main Wallet on Sirius Testnet 2...',
     'info',
     4000
   );
 
   if (!clobApiBase.value) {
-    showToast('Exchange Unavailable', clobApiUnavailableReason.value || 'CLOB Gateway endpoint is not configured for this network.', 'error');
+    showToast('Exchange Unavailable', clobApiUnavailableReason.value || 'L1 Exchange Gateway endpoint is not configured for this network.', 'error');
     return;
   }
 
@@ -2300,7 +2296,7 @@ async function claimFaucet() {
     const res = await fetch(`${clobApiBase.value}/api/clob/faucet`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ publicKey: pubKey, address: targetAddr }),
+      body: JSON.stringify({ publicKey: pubKey, address: targetAddr, directL1: true }),
     });
     const data = await res.json();
     if (data.ok && data.txHash) {
