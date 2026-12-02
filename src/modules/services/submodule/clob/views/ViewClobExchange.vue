@@ -315,7 +315,7 @@
                 <tbody>
                   <tr
                     v-for="(trade, idx) in displayedMyTrades.slice(0, 15)"
-                    :key="trade.txHash || idx"
+                    :key="trade.txHash || `${trade.time}-${trade.side}-${trade.price}-${trade.amount}-${idx}`"
                     :class="{ 'l1-pending-row': Boolean(trade.pendingTx && trade.pendingTx.stage !== 'confirmed' && trade.pendingTx.stage !== 'failed') }"
                   >
                     <td class="text-slate-400 font-mono">{{ trade.time }}</td>
@@ -1281,7 +1281,7 @@
     </main>
 
     <!-- Password Unlock Modal for Session Trading -->
-    <div v-if="showPasswordModal" class="modal-overlay" style="z-index: 10050" @click.self="showPasswordModal = false">
+    <div v-if="showPasswordModal" class="modal-overlay" style="z-index: 10050" @click.self="closePasswordModal">
       <div class="modal-card">
         <div class="modal-header">
           <div class="modal-title">
@@ -1291,7 +1291,7 @@
               <p class="modal-subtitle">It will lock again after 20 minutes of inactivity.</p>
             </div>
           </div>
-          <button class="modal-close-btn" @click="showPasswordModal = false">✕</button>
+          <button class="modal-close-btn" @click="closePasswordModal">✕</button>
         </div>
 
         <div class="modal-body">
@@ -1312,7 +1312,7 @@
         </div>
 
         <div class="modal-footer">
-          <button class="btn-cancel" @click="showPasswordModal = false">Cancel</button>
+          <button class="btn-cancel" @click="closePasswordModal">Cancel</button>
           <button class="btn-confirm-deposit" @click="unlockTradingSession">
             Unlock
           </button>
@@ -1454,9 +1454,12 @@ const route = useRoute();
 // Hoisted Node Sync & WebSocket state (must precede all watchers to prevent TDZ errors)
 const tradeTimestampMap = new Map<string, string>();
 let pollTimer: any = null;
+let faucetPoller: ReturnType<typeof setInterval> | null = null;
 let pollTickCount = 0;
 let syncInFlight = false;
+let syncQueued = false;
 let syncGeneration = 0;
+let balanceFetchSeq = 0;
 let lastDepthSig = '';
 let lastTradesSig = '';
 let lastOpenOrdersSig = '';
@@ -1795,7 +1798,7 @@ function toggleExpandChart() {
 }
 
 function stepPrice(direction: number) {
-  const step = isBnbPair.value ? 0.00000001 : 0.000001;
+  const step = Number(priceStep.value) || (isTwoHopPair.value ? 0.01 : (isBnbPair.value ? 0.00000001 : 0.000001));
   const current = Number(orderPrice.value) || 0;
   const next = Math.max(0, current + direction * step);
   orderPrice.value = parseFloat(next.toFixed(priceDecimals.value));
@@ -1943,13 +1946,19 @@ const isInsufficientTotalBalance = computed(() => {
 async function fetchOnChainBalances() {
   if (!activeAccount.value?.address) return;
   const rawAddr = activeAccount.value.address.replace(/[- ]/g, '').toUpperCase();
+  const reqId = ++balanceFetchSeq;
+  const isStale = () =>
+    reqId !== balanceFetchSeq ||
+    (activeAccount.value?.address || '').replace(/[- ]/g, '').toUpperCase() !== rawAddr;
 
   // 1. Primary: High-speed zero-CORS failover endpoint from CLOB gateway
   if (clobApiBase.value) {
     try {
       const res = await fetch(`${clobApiBase.value}/api/clob/account/onchain-balance?address=${rawAddr}`);
+      if (isStale()) return;
       if (res.ok) {
         const data = await res.json();
+        if (isStale()) return;
         if (data.ok && data.balances) {
           onChainXpx.value = Number(data.balances.xpx || 0);
           onChainUsdt.value = Number(data.balances.usdt || 0);
@@ -1980,8 +1989,10 @@ async function fetchOnChainBalances() {
     }
 
     const res = await fetch(`${nodeEndpoint}/account/${rawAddr}`);
+    if (isStale()) return;
     if (res.ok) {
       const data = await res.json();
+      if (isStale()) return;
       const mosaics = data.account?.mosaics || [];
       const isMainnet = getActiveNetworkId() === 184;
       const xpxHex = isMainnet ? '402B2F579FAEBC59' : '13BFC518E40549D7';
@@ -2002,14 +2013,17 @@ async function fetchOnChainBalances() {
           idHex = m.id.toUpperCase().replace(/^0X/, '');
         }
 
-        let amountAtomic = 0;
+        let amountAtomic = BigInt(0);
         if (Array.isArray(m.amount) && m.amount.length === 2) {
-          amountAtomic = (m.amount[1] >>> 0) * 4294967296 + (m.amount[0] >>> 0);
+          amountAtomic = (BigInt(m.amount[1] >>> 0) << BigInt(32)) | BigInt(m.amount[0] >>> 0);
+        } else if (typeof m.amount === 'string' && /^\d+$/.test(m.amount)) {
+          amountAtomic = BigInt(m.amount);
         } else {
-          amountAtomic = Number(m.amount || 0);
+          const n = Math.max(0, Math.trunc(Number(m.amount || 0)));
+          amountAtomic = Number.isFinite(n) ? BigInt(n) : BigInt(0);
         }
 
-        const amt = amountAtomic / 1_000_000;
+        const amt = Number(amountAtomic) / 1_000_000;
         if (idHex === xpxHex) foundXpx = amt;
         else if (idHex === usdtHex) foundUsdt = amt;
         else if (idHex === bnbHex) foundBnb = amt;
@@ -2053,10 +2067,15 @@ watch(
 
 function switchPair(pair: 'XPX/USDT' | 'XPX/BNB' | 'BNB/USDT') {
   if (selectedPair.value === pair) return;
+  syncGeneration++;
   selectedPair.value = pair;
   bids.value = [];
   asks.value = [];
   trades.value = [];
+  myOpenOrders.value = [];
+  lastDepthSig = '';
+  lastTradesSig = '';
+  lastOpenOrdersSig = '';
   if (pair === 'BNB/USDT') {
     const bnbUsdtSpot =
       bftOracle.value?.prices?.bnb_usdt ||
@@ -2113,6 +2132,7 @@ function handleApiError(res: Response, data: any, defaultTitle = 'Operation Fail
 const isClaimingFaucet = ref<boolean>(false);
 
 async function claimFaucet() {
+  if (isClaimingFaucet.value) return;
   if (getActiveNetworkId() === 184 || !isFaucetSupported.value) {
     showToast(
       'Mainnet Active',
@@ -2134,6 +2154,11 @@ async function claimFaucet() {
     return;
   }
 
+  if (!clobApiBase.value) {
+    showToast('Exchange Unavailable', clobApiUnavailableReason.value || 'L1 Exchange Gateway endpoint is not configured for this network.', 'error');
+    return;
+  }
+
   isClaimingFaucet.value = true;
   showToast(
     'Requesting Faucet...',
@@ -2141,11 +2166,6 @@ async function claimFaucet() {
     'info',
     4000
   );
-
-  if (!clobApiBase.value) {
-    showToast('Exchange Unavailable', clobApiUnavailableReason.value || 'L1 Exchange Gateway endpoint is not configured for this network.', 'error');
-    return;
-  }
 
   try {
     const res = await fetch(`${clobApiBase.value}/api/clob/faucet`, {
@@ -2163,14 +2183,19 @@ async function claimFaucet() {
         7000,
         data.txHash
       );
-      // Active verification poller: auto-refresh every 2.5s for 25s until on-chain balance reflects the transaction
+      // Active verification poller: auto-refresh every 2.5s for 25s (cleaned up on repeat claim or unmount)
+      if (faucetPoller) {
+        clearInterval(faucetPoller);
+        faucetPoller = null;
+      }
       let pollCount = 0;
-      const faucetPoller = setInterval(async () => {
+      faucetPoller = setInterval(async () => {
         pollCount++;
         try {
           await fetchOnChainBalances();
-          if (pollCount >= 10) {
+          if (pollCount >= 10 && faucetPoller) {
             clearInterval(faucetPoller);
+            faucetPoller = null;
           }
         } catch (_) {}
       }, 2500);
@@ -2830,6 +2855,14 @@ function setTradingSessionKey(priv: string) {
   }, PASSWORD_EXPIRY_MS);
 }
 
+function closePasswordModal() {
+  showPasswordModal.value = false;
+  walletPassword.value = '';
+  passwordError.value = '';
+  pendingAction.value = null;
+  pendingOrderId.value = null;
+}
+
 function lockTradingSession() {
   sessionTradingPrivateKey.value = null;
   if (sessionTimer) {
@@ -2962,6 +2995,14 @@ function unlockTradingSession() {
   }
 }
 
+const fatFingerPendingSnapshot = ref<{
+  pair: string;
+  side: string;
+  price: number;
+  amount: string | number;
+} | null>(null);
+const cancellingOrderIds = new Set<string>();
+
 async function handleTradeButtonClick() {
   if (isSubmitting.value) return;
   if (!activeAccount.value) {
@@ -2997,6 +3038,12 @@ async function handleTradeButtonClick() {
 
   // Pillar 1: 2-of-3 BFT Fair-Price Fat-Finger Guard Confirmation Modal (>5% worse than BFT Fair Price)
   if (fatFingerCheck.value.isFatFinger) {
+    fatFingerPendingSnapshot.value = {
+      pair: selectedPair.value,
+      side: orderSide.value,
+      price: Number(orderPrice.value),
+      amount: orderAmount.value,
+    };
     showFatFingerModal.value = true;
     return;
   }
@@ -3006,6 +3053,19 @@ async function handleTradeButtonClick() {
 
 async function confirmFatFingerAndSubmit() {
   showFatFingerModal.value = false;
+  const snap = fatFingerPendingSnapshot.value;
+  fatFingerPendingSnapshot.value = null;
+  if (
+    snap &&
+    (snap.pair !== selectedPair.value ||
+      snap.side !== orderSide.value ||
+      snap.price !== Number(orderPrice.value) ||
+      String(snap.amount) !== String(orderAmount.value))
+  ) {
+    showToast('Order Changed', 'Order parameters changed while confirming. Please review and submit again.', 'warning', 4500);
+    return;
+  }
+  if (isSubmitting.value || isInsufficientTotalBalance.value) return;
   await submitOrder();
 }
 
@@ -3229,7 +3289,7 @@ async function submitOrder() {
     }
     return;
   }
-
+  isSubmitting.value = false;
 }
 
 function prefillEditL1Order(order: any) {
@@ -3269,8 +3329,11 @@ async function cancelOrder(id: number | string) {
 
   // Native Sirius L1 Exchange Mode: cancel on-chain RemoveExchangeOfferTransaction
   if (isNativeL1Mode.value) {
+    const cancelKey = String(id);
+    if (cancellingOrderIds.has(cancelKey)) return;
+    cancellingOrderIds.add(cancelKey);
     try {
-      const targetOrd = myOpenOrders.value.find((o) => String(o.id) === String(id));
+      const targetOrd = myOpenOrders.value.find((o) => String(o.id) === cancelKey);
       const sideStr = String(targetOrd?.side || '').toUpperCase() === 'SELL' ? 'SELL' : 'BUY';
       const pairParam = (selectedPair.value || 'XPX/USDT').toLowerCase().replace('/', '_');
       const planRes = await fetch(`${clobApiBase.value}/api/l1-exchange/cancel-plan`, {
@@ -3307,6 +3370,8 @@ async function cancelOrder(id: number | string) {
       }
     } catch (err: any) {
       showToast('L1 Cancel Failed', err?.message || 'Unable to cancel L1 offer', 'error');
+    } finally {
+      cancellingOrderIds.delete(cancelKey);
     }
     return;
   }
@@ -3717,7 +3782,9 @@ function applyDepthPayload(data: any, pairParam: string) {
     };
   });
   const pendingSig = `${data?.mempool_pending_txs || 0}:${data?.mempool_reserved_offers || 0}`;
-  const depthSig = `${pairParam}:${pendingSig}:${parsedBids.length}:${parsedAsks.length}:${parsedBids[0]?.price || 0}:${parsedBids[0]?.amount || 0}:${parsedAsks[0]?.price || 0}:${parsedAsks[0]?.amount || 0}`;
+  const bidsDigest = parsedBids.map((b: any) => `${b.price.toFixed(8)}:${b.amount.toFixed(6)}:${b.pending ? 1 : 0}`).join('|');
+  const asksDigest = parsedAsks.map((a: any) => `${a.price.toFixed(8)}:${a.amount.toFixed(6)}:${a.pending ? 1 : 0}`).join('|');
+  const depthSig = `${pairParam}:${pendingSig}:${bidsDigest}#${asksDigest}`;
   if (depthSig !== lastDepthSig) {
     lastDepthSig = depthSig;
     triggerDepthFlash(parsedAsks, parsedBids);
@@ -3734,19 +3801,23 @@ function applyTradesPayload(tradeData: any[], pairParam: string) {
     .sort((a, b) => (b.ts !== a.ts ? b.ts - a.ts : a.idx - b.idx))
     .slice(0, 100);
 
-  const top = orderedNewestFirst[0]?.t;
-  const tradesSig = `${pairParam}:${orderedNewestFirst.length}:${top?.maker_order_id || ''}:${top?.price || ''}:${top?.base_amount || ''}:${top?.timestamp || ''}`;
+  const tradesDigest = orderedNewestFirst
+    .map(({ t }) => `${t.txHash || t.maker_order_id || t.id || ''}:${t.price || ''}:${t.base_amount || t.baseAmountAtomic || ''}:${t.timestamp || ''}`)
+    .join('|');
+  const tradesSig = `${pairParam}:${orderedNewestFirst.length}:${tradesDigest}`;
   if (tradesSig === lastTradesSig) return;
   lastTradesSig = tradesSig;
   const activeKeys = new Set<string>();
-  trades.value = orderedNewestFirst.map(({ t, idx }) => {
+  trades.value = orderedNewestFirst.map(({ t }) => {
     const isL1Trade = t.source === 'native_l1_exchange' || t.source === 'native_l1_2hop_exchange';
     const price = isL1Trade ? Number(t.price) : (Number(t.price) / 100_000_000);
     const amount = isL1Trade
       ? Number(t.baseAmount ?? (Number(t.base_amount || 0) / 1_000_000))
       : (Number(t.base_amount || 0) / 1_000_000);
     const side = (t.taker_side === 'Buy' || t.taker_side === 0 || String(t.side || '').toUpperCase() === 'BUY') ? 'buy' : 'sell';
-    const tradeKey = `${t.maker_order_id || t.id || ''}_${t.price}_${t.base_amount || t.baseAmountAtomic || ''}_${t.quote_amount || t.quoteAmountAtomic || ''}_${idx}`;
+    const tradeKey = t.txHash
+      ? String(t.txHash).toUpperCase()
+      : `${t.maker_order_id || t.id || ''}_${t.price}_${t.base_amount || t.baseAmountAtomic || ''}_${t.quote_amount || t.quoteAmountAtomic || ''}_${t.timestamp || ''}`;
     activeKeys.add(tradeKey);
     const rawTs = Number(t.timestamp);
     const hasValidTs = Number.isFinite(rawTs) && rawTs > 0;
@@ -3811,11 +3882,13 @@ function connectClobWs() {
     const ws = new WebSocket(wsUrl);
     clobWs = ws;
     ws.onopen = () => {
+      if (clobWs !== ws) return;
       wsConnected.value = true;
       isConnected.value = true;
       wsReconnectAttempts = 0;
     };
     ws.onmessage = (evt) => {
+      if (clobWs !== ws) return;
       try {
         const msg = JSON.parse(String(evt.data || '{}'));
         const activePairParam = selectedPair.value.toLowerCase().replace('/', '_');
@@ -3833,8 +3906,9 @@ function connectClobWs() {
       } catch (_) {}
     };
     ws.onclose = () => {
+      if (clobWs !== ws) return;
       wsConnected.value = false;
-      if (clobWs === ws) clobWs = null;
+      clobWs = null;
       if (!wsDisposed) {
         const delayMs = Math.min(15000, 1000 * Math.pow(2, wsReconnectAttempts));
         wsReconnectAttempts = Math.min(wsReconnectAttempts + 1, 5);
@@ -3843,6 +3917,7 @@ function connectClobWs() {
       }
     };
     ws.onerror = () => {
+      if (clobWs !== ws) return;
       try { ws.close(); } catch (_) {}
     };
   } catch (_) {}
@@ -3894,8 +3969,12 @@ async function syncFromNode() {
     isConnected.value = false;
     return;
   }
-  if (syncInFlight) return;
+  if (syncInFlight) {
+    syncQueued = true;
+    return;
+  }
   syncInFlight = true;
+  syncQueued = false;
   const myGen = ++syncGeneration;
   const pairAtStart = selectedPair.value;
   const pairParam = pairAtStart.toLowerCase().replace('/', '_');
@@ -3967,11 +4046,11 @@ async function syncFromNode() {
       }
       if (l1OffersRes.status === 'fulfilled' && l1OffersRes.value.ok && Array.isArray(l1OffersRes.value.data?.offers)) {
         const rawL1 = l1OffersRes.value.data.offers;
-        const openSig = `l1:${pairParam}:${pubKey}:${rawL1.length}:${rawL1.map((o: any) => `${o.dexSide}:${o.amountAtomic}`).join(',')}`;
+        const openSig = `l1:${pairParam}:${pubKey}:${rawL1.length}:${rawL1.map((o: any) => `${o.dexSide}:${o.amountAtomic}:${o.priceQuotePerXpx}`).join(',')}`;
         if (openSig !== lastOpenOrdersSig) {
           lastOpenOrdersSig = openSig;
-          myOpenOrders.value = rawL1.map((o: any, idx: number) => ({
-            id: o.catapultType === 0 ? 100001 + idx : 200001 + idx,
+          myOpenOrders.value = rawL1.map((o: any) => ({
+            id: o.catapultType === 0 ? 'L1-BUY' : 'L1-SELL',
             type: 'L1 Limit',
             side: o.dexSide === 'SELL' ? 'Sell' : 'Buy',
             price: Number(o.priceQuotePerXpx),
@@ -3987,6 +4066,10 @@ async function syncFromNode() {
     isConnected.value = false;
   } finally {
     syncInFlight = false;
+    if (syncQueued) {
+      syncQueued = false;
+      syncFromNode().catch(() => {});
+    }
   }
 }
 
@@ -4055,6 +4138,14 @@ onUnmounted(() => {
   stopPendingTxTimers();
   disconnectClobWs();
   clearChartOrderLines();
+  if (sessionTimer) {
+    clearTimeout(sessionTimer);
+    sessionTimer = null;
+  }
+  if (faucetPoller) {
+    clearInterval(faucetPoller);
+    faucetPoller = null;
+  }
   if (flashClearTimer) {
     clearTimeout(flashClearTimer);
     flashClearTimer = null;
