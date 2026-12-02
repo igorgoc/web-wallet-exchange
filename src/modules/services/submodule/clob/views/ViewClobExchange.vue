@@ -3918,8 +3918,17 @@ function applyTradesPayload(tradeData: any[], pairParam: string) {
   if (!Array.isArray(tradeData)) return;
   if (tradeData.length === 0 && trades.value.length > 0) return;
   const orderedNewestFirst = tradeData
-    .map((t: any, idx: number) => ({ t, idx, ts: Number(t.timestamp) || 0 }))
-    .sort((a, b) => (b.ts !== a.ts ? b.ts - a.ts : a.idx - b.idx))
+    .map((t: any, idx: number) => ({
+      t,
+      idx,
+      height: Number(t.blockHeight) || 0,
+      ts: Number(t.timestamp) || 0,
+    }))
+    .sort((a, b) => {
+      if (a.height > 0 && b.height > 0 && b.height !== a.height) return b.height - a.height;
+      if (b.ts !== a.ts) return b.ts - a.ts;
+      return a.idx - b.idx;
+    })
     .slice(0, 100);
 
   const tradesDigest = orderedNewestFirst
@@ -3937,7 +3946,7 @@ function applyTradesPayload(tradeData: any[], pairParam: string) {
       : (Number(t.base_amount || 0) / 1_000_000);
     const side = (t.taker_side === 'Buy' || t.taker_side === 0 || String(t.side || '').toUpperCase() === 'BUY') ? 'buy' : 'sell';
     const tradeKey = t.txHash
-      ? String(t.txHash).toUpperCase()
+      ? `${String(t.txHash).toUpperCase()}_${t.id || ''}`
       : `${t.maker_order_id || t.id || ''}_${t.price}_${t.base_amount || t.baseAmountAtomic || ''}_${t.quote_amount || t.quoteAmountAtomic || ''}_${t.timestamp || ''}`;
     activeKeys.add(tradeKey);
     const rawTs = Number(t.timestamp);
@@ -3950,18 +3959,10 @@ function applyTradesPayload(tradeData: any[], pairParam: string) {
           hour12: false,
         })
       : '';
-    if (!tradeTimestampMap.has(tradeKey)) {
-      tradeTimestampMap.set(
-        tradeKey,
-        localTimeFromTs || new Date().toLocaleTimeString([], {
-          hour: '2-digit',
-          minute: '2-digit',
-          second: '2-digit',
-          hour12: false,
-        })
-      );
+    if (localTimeFromTs && !tradeTimestampMap.has(tradeKey)) {
+      tradeTimestampMap.set(tradeKey, localTimeFromTs);
     }
-    const time = localTimeFromTs || tradeTimestampMap.get(tradeKey) || '';
+    const time = tradeTimestampMap.get(tradeKey) || localTimeFromTs || '—';
     const makerPub = pubKeyToHex(t.maker_pubkey);
     const takerPub = pubKeyToHex(t.taker_pubkey);
     const txHash = t.txHash ? String(t.txHash).toUpperCase() : undefined;
