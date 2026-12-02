@@ -87,14 +87,32 @@ export interface L1TxPlan {
   transactions: L1TxDescriptor[];
 }
 
+const MAX_UINT64 = BigInt('18446744073709551615'); // 2^64 - 1
+
 function uint64FromDecimalStr(val: string | number): UInt64 {
-  const s = String(val ?? '0').trim();
-  const bi = BigInt(/^\d+$/.test(s) ? s : '0');
+  const s = String(val ?? '').trim();
+  if (!/^\d+$/.test(s)) {
+    throw new Error(`Invalid unsigned integer value for UInt64: ${s}`);
+  }
+  const bi = BigInt(s);
+  if (bi > MAX_UINT64) {
+    throw new Error(`UInt64 overflow: ${s} exceeds 2^64 - 1`);
+  }
   const mask = BigInt(0xffffffff);
   const shift = BigInt(32);
   const low = Number(bi & mask);
   const high = Number((bi >> shift) & mask);
   return new UInt64([low, high]);
+}
+
+function parseOfferTypeStrict(raw: number | string | undefined): ExchangeOfferType {
+  if (raw === undefined || raw === null || raw === '') {
+    throw new Error('Missing Catapult ExchangeOfferType');
+  }
+  const n = Number(raw);
+  if (n === 1) return ExchangeOfferType.BUY_OFFER;
+  if (n === 0) return ExchangeOfferType.SELL_OFFER;
+  throw new Error(`Invalid Catapult ExchangeOfferType: ${raw} (expected 0=SELL_OFFER or 1=BUY_OFFER)`);
 }
 
 function buildSingleTransaction(desc: L1TxDescriptor, netType: NetworkType, maxFee: UInt64) {
@@ -103,9 +121,9 @@ function buildSingleTransaction(desc: L1TxDescriptor, netType: NetworkType, maxF
       (o) =>
         new ExchangeOffer(
           new MosaicId(o.mosaicId),
-          uint64FromDecimalStr(o.mosaicAmount || '0'),
-          uint64FromDecimalStr(o.cost || '0'),
-          Number(o.type) === 1 ? ExchangeOfferType.BUY_OFFER : ExchangeOfferType.SELL_OFFER,
+          uint64FromDecimalStr(o.mosaicAmount ?? ''),
+          uint64FromDecimalStr(o.cost ?? ''),
+          parseOfferTypeStrict(o.type),
           PublicAccount.createFromPublicKey(String(o.ownerPublicKey || ''), netType)
         )
     );
@@ -117,9 +135,9 @@ function buildSingleTransaction(desc: L1TxDescriptor, netType: NetworkType, maxF
       (o) =>
         new AddExchangeOffer(
           new MosaicId(o.mosaicId),
-          uint64FromDecimalStr(o.mosaicAmount || '0'),
-          uint64FromDecimalStr(o.cost || '0'),
-          Number(o.type) === 1 ? ExchangeOfferType.BUY_OFFER : ExchangeOfferType.SELL_OFFER,
+          uint64FromDecimalStr(o.mosaicAmount ?? ''),
+          uint64FromDecimalStr(o.cost ?? ''),
+          parseOfferTypeStrict(o.type),
           uint64FromDecimalStr(o.duration || '57600')
         )
     );
@@ -131,7 +149,7 @@ function buildSingleTransaction(desc: L1TxDescriptor, netType: NetworkType, maxF
       (o) =>
         new RemoveExchangeOffer(
           new MosaicId(o.mosaicId),
-          Number(o.offerType ?? o.type) === 1 ? ExchangeOfferType.BUY_OFFER : ExchangeOfferType.SELL_OFFER
+          parseOfferTypeStrict(o.offerType ?? o.type)
         )
     );
     return RemoveExchangeOfferTransaction.create(Deadline.create(), offers, netType, maxFee);
@@ -167,7 +185,10 @@ export function buildAndSignL1TxPlan(signer: Account, txPlan: L1TxPlan): SignedT
 
   const genHash = String(txPlan.generationHash || '').trim().toUpperCase();
   const expectedGenHash = CANONICAL_GEN_HASH_BY_NET[signerNetType];
-  if (!genHash || genHash.length !== 64 || (expectedGenHash && genHash !== expectedGenHash)) {
+  if (!expectedGenHash) {
+    throw new Error(`Security refusal: unsupported Sirius networkType (${signerNetType})`);
+  }
+  if (!genHash || genHash.length !== 64 || genHash !== expectedGenHash) {
     throw new Error('Security refusal: txPlan generationHash does not match canonical Sirius network generation hash');
   }
 
@@ -312,7 +333,10 @@ export function cosignGaslessL1Aggregate(
   const cleanGenHash = String(generationHash || '').trim().toUpperCase();
   const signerNetType = signer.address.networkType as number;
   const expectedGenHash = CANONICAL_GEN_HASH_BY_NET[signerNetType];
-  if (!cleanGenHash || cleanGenHash.length !== 64 || (expectedGenHash && cleanGenHash !== expectedGenHash)) {
+  if (!expectedGenHash) {
+    throw new Error(`Security refusal: unsupported Sirius networkType (${signerNetType}) for gasless cosigning`);
+  }
+  if (!cleanGenHash || cleanGenHash.length !== 64 || cleanGenHash !== expectedGenHash) {
     throw new Error('Security refusal: gasless generationHash does not match active Sirius network');
   }
 
@@ -345,7 +369,7 @@ export function cosignGaslessL1Aggregate(
   if (anchorTx.type !== TX_TYPE_TRANSFER || !anchorSigner || anchorSigner === myPub) {
     throw new Error('Security refusal: invalid gasless sponsor anchor transaction');
   }
-  if (Array.isArray(anchorTx.mosaics) && anchorTx.mosaics.length > 0) {
+  if (!Array.isArray(anchorTx.mosaics) || anchorTx.mosaics.length !== 0) {
     throw new Error('Security refusal: gasless sponsor anchor must contain zero mosaics');
   }
 
