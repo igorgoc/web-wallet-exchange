@@ -546,8 +546,12 @@ export function signBridgeWithdrawTransfer(
     throw new Error('Bridge withdrawal amount must be greater than zero');
   }
   const memo = String(instruction.message || '').trim();
-  if (!/^BSC:0x[0-9a-fA-F]{40}$/.test(memo)) {
+  const memoMatch = memo.match(/^BSC:(0x[0-9a-fA-F]{40})$/);
+  if (!memoMatch) {
     throw new Error('Invalid BSC withdrawal memo format');
+  }
+  if (/^0x0{40}$/i.test(memoMatch[1])) {
+    throw new Error('BSC withdrawal recipient cannot be the zero address');
   }
 
   const maxFee = UInt64.fromUint(300_000); // 0.30 XPX max network fee
