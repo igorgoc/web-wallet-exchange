@@ -206,9 +206,16 @@
 
         <!-- Self-Claim Escape Hatch if Proof is Ready -->
         <div v-if="latestWithdrawProof?.proof?.ok" class="card-box claim-box">
-          <div class="card-label">2-of-3 Validator Proof Ready</div>
+          <div class="card-label">
+            {{ (bridgeInfo?.quorum?.threshold || 1) > 1 ? 'Validator Proof Ready' : 'Withdrawal Proof Ready' }}
+          </div>
           <p class="help-text">
-            Your Sirius burn is verified by {{ latestWithdrawProof.proof.quorumCount }} validators. You can wait for automatic delivery or claim directly on BSC via MetaMask right now.
+            {{
+              (bridgeInfo?.quorum?.threshold || 1) > 1
+                ? `Your Sirius withdrawal is verified by ${latestWithdrawProof.proof.quorumCount} validators.`
+                : 'Your Sirius withdrawal is verified and signed.'
+            }}
+            You can wait for automatic delivery or claim directly on BSC via MetaMask right now.
           </p>
           <button
             type="button"
@@ -582,7 +589,7 @@ async function submitSiriusWithdraw() {
     }
     const { txHash } = await props.signAndSendSiriusTransfer(instrRes.data.siriusTransfer);
     setNotice(
-      `Withdrawal sent on Sirius (${shortAddr(txHash)}). Once confirmed (~30–60s), 2-of-3 validators will release ${instrRes.data.quote.netFloat} ${token.value} on BSC.`,
+      `Withdrawal sent on Sirius (${shortAddr(txHash)}). Once confirmed (~30–60s), ${instrRes.data.quote.netFloat} ${token.value} will be released to your BSC address.`,
       'success'
     );
     emit('transfer-submitted');
