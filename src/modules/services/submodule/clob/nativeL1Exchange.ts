@@ -232,16 +232,28 @@ export function buildAndSignL1TxPlan(signer: Account, txPlan: L1TxPlan): SignedT
     throw new Error('Security refusal: txPlan generationHash does not match canonical Sirius network generation hash');
   }
 
-  const maxFeeAtomicBi = BigInt(/^\d+$/.test(String(txPlan.maxFeeAtomic || '150000')) ? String(txPlan.maxFeeAtomic || '150000') : '0');
+  const maxFeeRaw = String(txPlan.maxFeeAtomic ?? '150000').trim();
+  if (!/^\d+$/.test(maxFeeRaw)) {
+    throw new Error(`Security refusal: malformed txPlan maxFeeAtomic (${maxFeeRaw})`);
+  }
+  const maxFeeAtomicBi = BigInt(maxFeeRaw);
   if (maxFeeAtomicBi <= BigInt(0) || maxFeeAtomicBi > CLIENT_MAX_TX_FEE_ATOMIC) {
     throw new Error(`Security refusal: txPlan maxFeeAtomic (${maxFeeAtomicBi.toString()}) exceeds local 2 XPX safety cap`);
   }
 
   const expectedXpxMosaic = CANONICAL_XPX_MOSAIC_BY_NET[signerNetType] || '';
+  const myPubUpper = String(signer.publicKey || '').trim().toUpperCase();
   let uiFeeCount = 0;
   for (const desc of txPlan.transactions) {
     if (!desc || typeof desc !== 'object') {
       throw new Error('Security refusal: malformed transaction descriptor in txPlan');
+    }
+    if (desc.kind === 'EXCHANGE_OFFER' && Array.isArray(desc.offers)) {
+      for (const o of desc.offers) {
+        if (myPubUpper && String(o?.ownerPublicKey || '').trim().toUpperCase() === myPubUpper) {
+          throw new Error('Security refusal: EXCHANGE_OFFER attempted to self-match against own resting offer');
+        }
+      }
     }
     if (desc.kind === 'TRANSFER_UI_FEE') {
       uiFeeCount += 1;
@@ -524,6 +536,13 @@ export async function submitGaslessL1Trade(
  * Validates canonical generationHash, recipient network match, positive atomic amount,
  * and strict BSC:0x<40-hex> memo format before signing locally.
  */
+export interface BridgeWithdrawExpectedConstraints {
+  recipientAddress?: string;
+  mosaicId?: string;
+  amountAtomic?: string;
+  bscRecipient?: string;
+}
+
 export function signBridgeWithdrawTransfer(
   signer: Account,
   instruction: {
@@ -533,7 +552,8 @@ export function signBridgeWithdrawTransfer(
     message: string;
     networkType?: number;
     generationHash?: string;
-  }
+  },
+  expected?: BridgeWithdrawExpectedConstraints
 ): SignedTransaction {
   const netType = signer.address.networkType;
   const expectedGenHash = CANONICAL_GEN_HASH_BY_NET[netType];
@@ -546,7 +566,8 @@ export function signBridgeWithdrawTransfer(
   if (instruction.generationHash && instruction.generationHash.trim().toUpperCase() !== expectedGenHash) {
     throw new Error('Bridge withdrawal generationHash does not match canonical network hash');
   }
-  const recipient = Address.createFromRawAddress(String(instruction.recipientAddress || '').replace(/[- ]/g, '').trim().toUpperCase());
+  const cleanRecipientRaw = String(instruction.recipientAddress || '').replace(/[- ]/g, '').trim().toUpperCase();
+  const recipient = Address.createFromRawAddress(cleanRecipientRaw);
   if (recipient.networkType !== netType) {
     throw new Error('Bridge recipient address belongs to a different Sirius network');
   }
@@ -554,7 +575,15 @@ export function signBridgeWithdrawTransfer(
   if (!/^[0-9A-F]{16}$/.test(cleanMosaic)) {
     throw new Error('Invalid Sirius mosaic ID for bridge withdrawal');
   }
-  const amtBi = BigInt(String(instruction.amountAtomic || '0'));
+  const canonicalXpx = CANONICAL_XPX_MOSAIC_BY_NET[netType] || '';
+  if (canonicalXpx && cleanMosaic === canonicalXpx) {
+    throw new Error('Security refusal: bridge withdrawal cannot transfer native XPX mosaic');
+  }
+  const amtRaw = String(instruction.amountAtomic || '').trim();
+  if (!/^\d+$/.test(amtRaw)) {
+    throw new Error('Bridge withdrawal amountAtomic must be a positive integer string');
+  }
+  const amtBi = BigInt(amtRaw);
   if (amtBi <= BigInt(0)) {
     throw new Error('Bridge withdrawal amount must be greater than zero');
   }
@@ -565,6 +594,34 @@ export function signBridgeWithdrawTransfer(
   }
   if (/^0x0{40}$/i.test(memoMatch[1])) {
     throw new Error('BSC withdrawal recipient cannot be the zero address');
+  }
+
+  // Zero-trust client binding: ensure server-returned instruction matches user's exact inputs!
+  if (expected) {
+    if (expected.recipientAddress) {
+      const expRec = String(expected.recipientAddress).replace(/[- ]/g, '').trim().toUpperCase();
+      if (recipient.plain().toUpperCase() !== expRec) {
+        throw new Error('Security refusal: bridge recipient address does not match official bridge address');
+      }
+    }
+    if (expected.mosaicId) {
+      const expMos = String(expected.mosaicId).replace(/^0x/i, '').trim().toUpperCase();
+      if (cleanMosaic !== expMos) {
+        throw new Error('Security refusal: bridge withdrawal mosaicId does not match selected token');
+      }
+    }
+    if (expected.amountAtomic) {
+      const expAmt = String(expected.amountAtomic).trim();
+      if (!/^\d+$/.test(expAmt) || amtBi !== BigInt(expAmt)) {
+        throw new Error('Security refusal: bridge withdrawal amountAtomic does not match requested amount');
+      }
+    }
+    if (expected.bscRecipient) {
+      const expBsc = String(expected.bscRecipient).trim().toLowerCase();
+      if (memoMatch[1].toLowerCase() !== expBsc) {
+        throw new Error('Security refusal: bridge withdrawal memo BSC address does not match entered recipient');
+      }
+    }
   }
 
   const maxFee = UInt64.fromUint(300_000); // 0.30 XPX max network fee

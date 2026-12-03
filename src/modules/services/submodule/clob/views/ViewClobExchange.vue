@@ -1607,18 +1607,28 @@ function snapToTick(val: number, tick: number): number {
 
 const showBridgeModal = ref<boolean>(false);
 
-async function executeSiriusBridgeTransfer(instruction: {
-  recipientAddress: string;
-  mosaicId: string;
-  amountAtomic: string;
-  message: string;
-}): Promise<{ txHash: string }> {
+async function executeSiriusBridgeTransfer(
+  instruction: {
+    recipientAddress: string;
+    mosaicId: string;
+    amountAtomic: string;
+    message: string;
+    networkType?: number;
+    generationHash?: string;
+  },
+  expected?: {
+    recipientAddress?: string;
+    mosaicId?: string;
+    amountAtomic?: string;
+    bscRecipient?: string;
+  }
+): Promise<{ txHash: string }> {
   const signer = getSignerAccount();
   if (!signer) {
     showPasswordModal.value = true;
     throw new Error('Unlock your wallet session first to sign the bridge withdrawal.');
   }
-  const signed = signBridgeWithdrawTransfer(signer, instruction);
+  const signed = signBridgeWithdrawTransfer(signer, instruction, expected);
   const txHash = String(signed.hash || '').toUpperCase();
   const isBnbMosaic =
     Boolean(runtimeBnbMosaicId.value) &&

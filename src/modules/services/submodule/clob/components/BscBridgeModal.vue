@@ -317,12 +317,22 @@ const props = defineProps<{
   siriusAddress: string;
   usdtBalance: number;
   bnbBalance: number;
-  signAndSendSiriusTransfer: (instruction: {
-    recipientAddress: string;
-    mosaicId: string;
-    amountAtomic: string;
-    message: string;
-  }) => Promise<{ txHash: string }>;
+  signAndSendSiriusTransfer: (
+    instruction: {
+      recipientAddress: string;
+      mosaicId: string;
+      amountAtomic: string;
+      message: string;
+      networkType?: number;
+      generationHash?: string;
+    },
+    expected?: {
+      recipientAddress?: string;
+      mosaicId?: string;
+      amountAtomic?: string;
+      bscRecipient?: string;
+    }
+  ) => Promise<{ txHash: string }>;
 }>();
 
 const emit = defineEmits<{
@@ -615,7 +625,28 @@ async function submitSiriusWithdraw() {
       withdrawQuote.value = instrRes.data.quote;
       throw new Error('Bridge quote updated — please review the updated quote and click Withdraw again.');
     }
-    const { txHash } = await props.signAndSendSiriusTransfer(instrRes.data.siriusTransfer);
+    const expectedAmtWei = parseQuantizedWei(withdrawAmount.value);
+    const expectedAmountAtomic = expectedAmtWei / BigInt(1_000_000_000_000);
+    if (expectedAmountAtomic <= BigInt(0)) {
+      throw new Error('Enter a valid withdrawal amount');
+    }
+    const expectedMosaicId = String(activeTokenMeta.value?.siriusMosaicId || '').trim().toUpperCase();
+    const expectedBridgeAddr = String(
+      bridgeInfo.value?.sirius?.bridgeAddress || bridgeInfo.value?.siriusBridgeAddress || ''
+    )
+      .replace(/[- ]/g, '')
+      .trim()
+      .toUpperCase();
+    if (!expectedBridgeAddr || !expectedMosaicId) {
+      throw new Error('Bridge configuration is still loading — please retry in a moment.');
+    }
+    const expectedConstraints = {
+      recipientAddress: expectedBridgeAddr,
+      mosaicId: expectedMosaicId,
+      amountAtomic: expectedAmountAtomic.toString(),
+      bscRecipient: recipient,
+    };
+    const { txHash } = await props.signAndSendSiriusTransfer(instrRes.data.siriusTransfer, expectedConstraints);
     setNotice(
       `Withdrawal sent on Sirius (${shortAddr(txHash)}). Once confirmed (~30–60s), ${instrRes.data.quote.netFloat} ${token.value} will be released to your BSC address.`,
       'success'
