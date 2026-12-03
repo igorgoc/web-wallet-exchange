@@ -2081,9 +2081,9 @@ async function fetchOnChainBalances() {
         }
 
         const amt = Number(amountAtomic) / 1_000_000;
-        if (idHex === xpxHex) foundXpx = amt;
-        else if (idHex === usdtHex) foundUsdt = amt;
-        else if (idHex === bnbHex) foundBnb = amt;
+        if (xpxHex && idHex === xpxHex) foundXpx = amt;
+        else if (usdtHex && idHex === usdtHex) foundUsdt = amt;
+        else if (bnbHex && idHex === bnbHex) foundBnb = amt;
       }
 
       onChainXpx.value = foundXpx;
@@ -3300,11 +3300,18 @@ async function submitOrder() {
           showToast('Gas-Free Trade Unavailable', gQuote.error || 'Could not prepare a gas-free trade right now.', 'warning', 7000);
           return;
         }
+        const activeNetId = getActiveNetworkId();
+        const useSynced = runtimeMosaicsNetworkId.value === activeNetId;
+        const env = (typeof import.meta !== 'undefined' && (import.meta as any).env) || {};
+        const expectedQuoteMosaicId = pairParam === 'xpx_bnb'
+          ? ((useSynced && runtimeBnbMosaicId.value) || (activeNetId === 184 ? String(env.VITE_SIRIUS_MAINNET_BNB_MOSAIC_ID || '').trim().toUpperCase() : '3CC1D3CE7447B6F9'))
+          : ((useSynced && runtimeUsdtMosaicId.value) || (activeNetId === 184 ? String(env.VITE_SIRIUS_MAINNET_USDT_MOSAIC_ID || '').trim().toUpperCase() : '4430AEFEF7E15D0C'));
         const userCosig = cosignGaslessL1Aggregate(
           signer,
           gQuote.aggregatePayloadToCosign,
           gQuote.generationHash,
-          gQuote.sponsorAddress
+          gQuote.sponsorAddress,
+          expectedQuoteMosaicId || null
         );
         const subRes = await submitGaslessL1Trade(
           clobApiBase.value,
@@ -3389,7 +3396,7 @@ async function submitOrder() {
           side: orderSide.value,
           price: txKind === 'market' ? fillPrice : currentExecPrice,
           amount: currentExecAmount,
-          filledAmount: txKind === 'hybrid' ? filledBase : (txKind === 'market' ? (filledBase || currentExecAmount) : 0),
+          filledAmount: txKind === 'hybrid' ? filledBase : (txKind === 'market' ? filledBase : 0),
           restingAmount: txKind === 'hybrid' ? restingBase : (txKind === 'limit' ? (restingBase || currentExecAmount) : 0),
           chainTiming: annRes.chainTiming || null,
         });

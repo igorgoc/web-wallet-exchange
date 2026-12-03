@@ -8,7 +8,7 @@
           <p class="bridge-sub">
             {{ bridgeInfo?.bsc?.networkName || 'BNB Smart Chain' }} ↔ Sirius
             <span v-if="bridgeInfo?.isMainnet" class="net-pill mainnet">Mainnet</span>
-            <span v-else class="net-pill testnet">Testnet</span>
+            <span v-else-if="bridgeInfo !== null" class="net-pill testnet">Testnet</span>
           </p>
         </div>
         <button type="button" class="bridge-close" @click="emit('close')" aria-label="Close">×</button>
@@ -16,7 +16,7 @@
 
       <!-- Mainnet / Pause Banner -->
       <div v-if="bridgeInfo && bridgeInfo.paused" class="bridge-banner danger">
-        Bridge is temporarily paused by the Proof-of-Reserves guard{{ bridgeInfo.pauseReason ? `: ${bridgeInfo.pauseReason}` : '.' }}
+        Bridge is temporarily paused by the Proof-of-Reserves guard{{ bridgeInfo.pauseReason?.trim() ? `: ${bridgeInfo.pauseReason.trim()}` : '.' }}
       </div>
       <div v-else-if="bridgeInfo && bridgeInfo.isMainnet && !bridgeInfo.ready" class="bridge-banner warn">
         BSC Mainnet bridge is not enabled yet. Your mainnet funds are protected.
@@ -137,10 +137,10 @@
           <label class="field-label">Asset</label>
           <div class="asset-pills">
             <button type="button" :class="{ active: token === 'USDT' }" @click="selectWithdrawToken('USDT')">
-              wUSDT ({{ usdtBalance.toFixed(2) }})
+              wUSDT ({{ Number(usdtBalance ?? 0).toFixed(2) }})
             </button>
             <button type="button" :class="{ active: token === 'BNB' }" @click="selectWithdrawToken('BNB')">
-              wBNB ({{ bnbBalance.toFixed(4) }})
+              wBNB ({{ Number(bnbBalance ?? 0).toFixed(4) }})
             </button>
           </div>
         </div>
@@ -183,8 +183,8 @@
             <span class="mono">{{ withdrawQuote.grossFloat }} {{ token }}</span>
           </div>
           <div class="summary-row">
-            <span>Bridge fee ({{ (withdrawQuote.feeBps / 100).toFixed(2) }}%, min {{ withdrawQuote.minFeeFloat }} {{ token }})</span>
-            <span class="mono">{{ withdrawQuote.feeFloat }} {{ token }}</span>
+            <span>Bridge fee ({{ (Number(withdrawQuote.feeBps ?? 0) / 100).toFixed(2) }}%, min {{ Number(withdrawQuote.minFeeFloat ?? 0) }} {{ token }})</span>
+            <span class="mono">{{ Number(withdrawQuote.feeFloat ?? 0) }} {{ token }}</span>
           </div>
           <div class="summary-row total">
             <span>You receive on BSC</span>
@@ -249,7 +249,7 @@
                 >
                   {{
                     reservesReport.assets?.[sym]?.solvent === true
-                      ? `${reservesReport.assets[sym].coveragePct}% Backed`
+                      ? `${reservesReport.assets?.[sym]?.coveragePct ?? 0}% Backed`
                       : reservesReport.assets?.[sym]?.solvent === false
                         ? 'Deficit Guard Active'
                         : 'Pending Vault Deploy'
@@ -282,7 +282,7 @@
                 <span class="dir-tag" :class="tr.direction === 'BSC_TO_SIRIUS' ? 'in' : 'out'">
                   {{ tr.direction === 'BSC_TO_SIRIUS' ? 'Deposit' : 'Withdraw' }}
                 </span>
-                <span class="mono">{{ (Number(tr.amount_atomic || 0) / 1e6).toFixed(tr.token === 'BNB' ? 4 : 2) }} {{ tr.token }}</span>
+                <span class="mono">{{ ((Number.isFinite(Number(tr.amount_atomic)) ? Number(tr.amount_atomic) : 0) / 1e6).toFixed(tr.token === 'BNB' ? 4 : 2) }} {{ tr.token }}</span>
                 <span class="status-tag">{{ tr.status }}</span>
               </div>
               <div class="transfer-meta mono">
@@ -357,6 +357,10 @@ const statusNotice = ref<string>('');
 const statusNoticeType = ref<'info' | 'success' | 'error'>('info');
 let quoteTimer: any = null;
 let withdrawPollTimer: any = null;
+let copyResetTimer: any = null;
+let quoteReqSeq = 0;
+let withdrawPollSeq = 0;
+let isBridgeModalAlive = true;
 
 /**
  * Pure string -> BigInt quantization to 6 decimals (exact 1e12 wei multiples), avoiding IEEE-754 float drift.
@@ -370,8 +374,10 @@ function parseQuantizedWei(rawInput: string): bigint {
 }
 
 onUnmounted(() => {
+  isBridgeModalAlive = false;
   if (quoteTimer) clearTimeout(quoteTimer);
   if (withdrawPollTimer) clearTimeout(withdrawPollTimer);
+  if (copyResetTimer) clearTimeout(copyResetTimer);
 });
 
 const activeTokenMeta = computed(() => {
@@ -392,8 +398,13 @@ function shortAddr(val?: string | null): string {
 async function copyText(val: string) {
   try {
     await navigator.clipboard.writeText(val);
+    if (!isBridgeModalAlive) return;
     copiedAddr.value = true;
-    setTimeout(() => { copiedAddr.value = false; }, 1800);
+    if (copyResetTimer) clearTimeout(copyResetTimer);
+    copyResetTimer = setTimeout(() => {
+      copiedAddr.value = false;
+      copyResetTimer = null;
+    }, 1800);
   } catch (_) {}
 }
 
@@ -473,18 +484,23 @@ function debouncedQuoteWithdraw() {
 
 async function fetchWithdrawQuote() {
   if (!props.apiBase) return;
-  const amt = Number(withdrawAmount.value);
+  const reqSeq = ++quoteReqSeq;
+  const reqToken = token.value;
+  const reqAmount = String(withdrawAmount.value);
+  const amt = Number(reqAmount);
   if (!Number.isFinite(amt) || amt <= 0) {
     withdrawQuote.value = null;
     return;
   }
   try {
     const res = await axios.post(`${props.apiBase}/api/bridge/withdraw/quote`, {
-      token: token.value,
-      amount: String(withdrawAmount.value),
+      token: reqToken,
+      amount: reqAmount,
     });
+    if (reqSeq !== quoteReqSeq || !isBridgeModalAlive) return;
     withdrawQuote.value = res.data;
   } catch (err: any) {
+    if (reqSeq !== quoteReqSeq || !isBridgeModalAlive) return;
     withdrawQuote.value = err?.response?.data || { ok: false, error: 'Invalid withdrawal amount' };
   }
 }
@@ -575,17 +591,29 @@ async function submitSiriusWithdraw() {
   latestWithdrawProof.value = null;
   setNotice('');
   try {
+    const recipient = bscRecipient.value.trim();
+    if (!ethers.isAddress(recipient)) {
+      throw new Error('Enter a valid BSC recipient address (0x...)');
+    }
     const instrRes = await axios.post(`${props.apiBase}/api/bridge/withdraw/quote`, {
       token: token.value,
       amount: String(withdrawAmount.value),
-      bscRecipient: bscRecipient.value.trim(),
+      bscRecipient: recipient,
     });
     if (!instrRes.data?.ok || !instrRes.data?.siriusTransfer) {
       throw new Error(instrRes.data?.error || 'Could not prepare withdrawal');
     }
-    if (withdrawQuote.value?.ok && Number(instrRes.data.quote.feeFloat) !== Number(withdrawQuote.value.feeFloat)) {
+    if (
+      withdrawQuote.value?.ok &&
+      (
+        String(instrRes.data.quote.token || token.value) !== String(withdrawQuote.value.token || token.value) ||
+        Number(instrRes.data.quote.grossFloat) !== Number(withdrawQuote.value.grossFloat) ||
+        Number(instrRes.data.quote.feeFloat) !== Number(withdrawQuote.value.feeFloat) ||
+        Number(instrRes.data.quote.netFloat) !== Number(withdrawQuote.value.netFloat)
+      )
+    ) {
       withdrawQuote.value = instrRes.data.quote;
-      throw new Error('Bridge fee updated — please review the updated fee and click Withdraw again.');
+      throw new Error('Bridge quote updated — please review the updated quote and click Withdraw again.');
     }
     const { txHash } = await props.signAndSendSiriusTransfer(instrRes.data.siriusTransfer);
     setNotice(
@@ -594,16 +622,28 @@ async function submitSiriusWithdraw() {
     );
     emit('transfer-submitted');
 
+    // Bounded recursive poller (every 12s up to 10 attempts = ~2 min) so slower Sirius blocks still surface proof automatically
     if (withdrawPollTimer) clearTimeout(withdrawPollTimer);
-    withdrawPollTimer = setTimeout(async () => {
+    const pollSeq = ++withdrawPollSeq;
+    let pollAttempts = 0;
+    const pollVerifyWithdraw = async () => {
+      if (!isBridgeModalAlive || !props.visible || pollSeq !== withdrawPollSeq) return;
+      pollAttempts += 1;
       try {
         const vRes = await axios.post(`${props.apiBase}/api/bridge/withdraw/verify`, { siriusTxHash: txHash });
+        if (!isBridgeModalAlive || pollSeq !== withdrawPollSeq) return;
         if (vRes.data?.proof?.ok) {
           latestWithdrawProof.value = vRes.data;
+          fetchTransfers();
+          return;
         }
         fetchTransfers();
       } catch (_) {}
-    }, 20000);
+      if (pollAttempts < 10 && isBridgeModalAlive && props.visible && pollSeq === withdrawPollSeq) {
+        withdrawPollTimer = setTimeout(pollVerifyWithdraw, 12000);
+      }
+    };
+    withdrawPollTimer = setTimeout(pollVerifyWithdraw, 15000);
   } catch (err: any) {
     setNotice(err?.response?.data?.error || err?.message || 'Withdrawal failed', 'error');
   } finally {
@@ -660,6 +700,10 @@ watch(
   (isOpen) => {
     if (isOpen) {
       loadBridgeData();
+    } else {
+      withdrawPollSeq += 1;
+      if (quoteTimer) { clearTimeout(quoteTimer); quoteTimer = null; }
+      if (withdrawPollTimer) { clearTimeout(withdrawPollTimer); withdrawPollTimer = null; }
     }
   }
 );

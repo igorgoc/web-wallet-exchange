@@ -248,6 +248,11 @@ export function buildAndSignL1TxPlan(signer: Account, txPlan: L1TxPlan): SignedT
       if (uiFeeCount > 1) {
         throw new Error('Security refusal: multiple TRANSFER_UI_FEE instructions in one txPlan');
       }
+      const feeRecipient = String(desc.recipientAddress || '').replace(/[- ]/g, '').trim().toUpperCase();
+      const expectedPrefix = signerNetType === 184 ? 'X' : 'V';
+      if (feeRecipient.length < 39 || !feeRecipient.startsWith(expectedPrefix)) {
+        throw new Error(`Security refusal: invalid TRANSFER_UI_FEE recipientAddress (${desc.recipientAddress || 'empty'})`);
+      }
       const mHex = String(desc.mosaicId || '').trim().toUpperCase();
       if (expectedXpxMosaic && mHex !== expectedXpxMosaic) {
         throw new Error(`Security refusal: TRANSFER_UI_FEE attempted to transfer non-XPX mosaic (${mHex})`);
@@ -370,7 +375,8 @@ export function cosignGaslessL1Aggregate(
   signer: Account,
   aggregatePayloadHex: string,
   generationHash: string,
-  expectedSponsorAddress?: string | null
+  expectedSponsorAddress?: string | null,
+  expectedQuoteMosaicId?: string | null
 ): { parentHash: string; signer: string; signature: string } {
   const cleanPayload = String(aggregatePayloadHex || '').trim().toUpperCase();
   const cleanGenHash = String(generationHash || '').trim().toUpperCase();
@@ -432,13 +438,20 @@ export function cosignGaslessL1Aggregate(
   if (offers.length === 0) {
     throw new Error('Security refusal: gasless ExchangeOffer contains no legs');
   }
+  const cleanExpectedQuoteMosaic = String(expectedQuoteMosaicId || '').trim().toUpperCase().replace(/^0X/, '');
   for (const o of offers) {
+    const offerMosaicHex = typeof o.mosaicId === 'string'
+      ? String(o.mosaicId).trim().toUpperCase().replace(/^0X/, '')
+      : (o.mosaicId && typeof o.mosaicId.toHex === 'function' ? o.mosaicId.toHex().toUpperCase() : '');
     if (
       Number(o.type) !== ExchangeOfferType.BUY_OFFER ||
       u64ToBigInt(o.cost) <= BigInt(0) ||
       u64ToBigInt(o.mosaicAmount) <= BigInt(0)
     ) {
       throw new Error('Security refusal: gasless swap must exclusively buy XPX with positive amounts');
+    }
+    if (cleanExpectedQuoteMosaic && offerMosaicHex !== cleanExpectedQuoteMosaic) {
+      throw new Error(`Security refusal: gasless swap mosaic (${offerMosaicHex}) does not match active pair quote mosaic (${cleanExpectedQuoteMosaic})`);
     }
   }
 
