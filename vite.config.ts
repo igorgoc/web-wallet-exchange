@@ -7,7 +7,7 @@ import path from "path";
 import { nodePolyfills } from "vite-plugin-node-polyfills";
 
 export default defineConfig(({ command, mode }) => {
-  const env = loadEnv(mode, process.cwd(), "");
+  const env = loadEnv(mode, process.cwd(), "VITE_");
   let publicPath = "/";
 
   switch (env.VITE_NODE_ENV) {
@@ -80,6 +80,7 @@ export default defineConfig(({ command, mode }) => {
       },
     },
     build: {
+      sourcemap: false,
       chunkSizeWarningLimit: 2500,
       rollupOptions: {
         output: {
