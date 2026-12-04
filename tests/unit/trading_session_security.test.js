@@ -216,3 +216,42 @@ test('P0-2: Cloudflare public/_headers enforces strict CSP & anti-clickjacking; 
     'index.html must not contain inline <script> blocks'
   );
 });
+
+test('P1-7: BscBridgeModal validates Sirius deposit address SHA3-256 checksum client-side', async () => {
+  const sdk = await import('tsjs-xpx-chain-sdk');
+  const { Account, RawAddress, Address } = sdk.default || sdk;
+
+  const testnetAcc = Account.generateNewAccount(168);
+  const mainnetAcc = Account.generateNewAccount(184);
+  const validTestnet = testnetAcc.address.plain();
+  const validMainnet = mainnetAcc.address.plain();
+
+  // Corrupt the last character with another valid Base32 char [A-Z2-7] (passes charset regex, fails SHA3-256 checksum!)
+  const flipLast = (addr) => addr.slice(0, -1) + (addr.endsWith('A') ? 'B' : 'A');
+  const badChecksumTestnet = flipLast(validTestnet);
+  const badChecksumMainnet = flipLast(validMainnet);
+
+  assert.strictEqual(RawAddress.isValidAddress(RawAddress.stringToAddress(validTestnet)), true);
+  assert.strictEqual(RawAddress.isValidAddress(RawAddress.stringToAddress(validMainnet)), true);
+  assert.strictEqual(RawAddress.isValidAddress(RawAddress.stringToAddress(badChecksumTestnet)), false);
+  assert.strictEqual(RawAddress.isValidAddress(RawAddress.stringToAddress(badChecksumMainnet)), false);
+  assert.strictEqual(Address.createFromRawAddress(validTestnet).networkType, 168);
+  assert.strictEqual(Address.createFromRawAddress(validMainnet).networkType, 184);
+
+  const modalSrc = fs.readFileSync(
+    path.join(ROOT, 'src/modules/services/submodule/clob/components/BscBridgeModal.vue'),
+    'utf8'
+  );
+  assert.ok(
+    modalSrc.includes('validateSiriusDepositAddress'),
+    'BscBridgeModal.vue must call validateSiriusDepositAddress before submitting deposits'
+  );
+  const valSrc = fs.readFileSync(
+    path.join(ROOT, 'src/modules/services/submodule/clob/siriusAddressValidation.ts'),
+    'utf8'
+  );
+  assert.ok(
+    valSrc.includes('RawAddress.isValidAddress'),
+    'siriusAddressValidation.ts must verify full SHA3-256 checksum via RawAddress.isValidAddress'
+  );
+});
