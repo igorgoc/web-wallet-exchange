@@ -52,21 +52,6 @@
           </router-link>
 
           <router-link
-          @click="isOpen=false"
-            class="flex items-center px-12  py-2 mt-4"
-            :class="[
-              $route.name === 'swap'
-                ? 'bg-gray-600 bg-opacity-25 text-gray-100 border-gray-100'
-                : 'border-gray-900 text-white hover:bg-gray-600 hover:bg-opacity-25 hover:text-gray-100',
-            ]"
-            to="/swap"
-          >
-          <font-awesome-icon icon="fa-solid fa-right-left" />
-
-            <span class="mx-4">Swap</span>
-          </router-link>
-
-          <router-link
             @click="isOpen=false"
             class="flex items-center px-12 py-2 mt-4"
             :class="[

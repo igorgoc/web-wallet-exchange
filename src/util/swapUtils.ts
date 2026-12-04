@@ -656,7 +656,7 @@ export class SwapUtils {
   static generateIncomingPdfCert = async (networkName: string, swapTimestamp: string, siriusAddress: string, swapToken: string, transactionHash: string, qrImage: string) => {
     const [{ default: jsPDF }, { pdfImg }] = await Promise.all([
       import('jspdf'),
-      import('@/modules/services/submodule/mainnetSwap/pdfBackground')
+      import('@/modules/services/submodule/stacking/pdfBackground')
     ]);
     const imgData = pdfImg;
     let doc = new jsPDF({
@@ -694,7 +694,7 @@ export class SwapUtils {
   static generateoutgoingPdfCert = async (networkName: string, swapTimestamp: string, siriusAddress: string, swapId: string, transactionHash: string, qrImage: string, siriusTxHash: string) => {
     const [{ default: jsPDF }, { pdfImg }] = await Promise.all([
       import('jspdf'),
-      import('@/modules/services/submodule/mainnetSwap/pdfBackground')
+      import('@/modules/services/submodule/stacking/pdfBackground')
     ]);
     const imgData = pdfImg;
     let doc = new jsPDF({
