@@ -305,15 +305,19 @@ import { AppState } from "@/state/appState";
 
 function parseToAtomicUInt64(valStr: string, divisibility: number = 0): UInt64 {
   const clean = String(valStr || "0").trim();
-  if (!clean || clean === "0" || isNaN(Number(clean))) return UInt64.fromUint(0);
+  if (!clean || clean === "0" || !/^\d+(\.\d+)?$/.test(clean)) return UInt64.fromUint(0);
   const parts = clean.split(".");
-  const whole = BigInt(parts[0] || "0");
-  const d = Math.max(0, Math.min(18, divisibility));
-  const fracStr = (parts[1] || "").slice(0, d).padEnd(d, "0");
-  const frac = BigInt(fracStr || "0");
-  const factor = 10n ** BigInt(d);
-  const total = whole * factor + frac;
-  return UInt64.fromBigInt(total);
+  const d = Math.max(0, Math.min(18, Math.floor(divisibility)));
+  const wholeStr = (parts[0] || "0").replace(/^0+/, "") || "0";
+  const fracStr = d > 0 ? (parts[1] || "").slice(0, d).padEnd(d, "0") : "";
+  const combinedStr = (wholeStr + fracStr).replace(/^0+/, "") || "0";
+  const total = BigInt(combinedStr);
+  const maxU64 = BigInt("18446744073709551615");
+  if (total > maxU64) {
+    throw new Error("Amount exceeds uint64 maximum");
+  }
+  const hex = total.toString(16).padStart(16, "0");
+  return UInt64.fromHex(hex);
 }
 import SelectInputMultisigAccount from "./components/SelectInputMultisigAccount.vue";
 import PasswordInput from "@/components/PasswordInput.vue";
