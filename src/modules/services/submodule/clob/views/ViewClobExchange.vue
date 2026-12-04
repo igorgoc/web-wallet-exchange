@@ -1748,14 +1748,6 @@ const fatFingerCheck = computed(() => {
   };
 });
 
-function formatPrice(p: number | string | any): string {
-  if (p === undefined || p === null) return '0.00';
-  const num = typeof p === 'number' ? p : parseFloat(String(p));
-  if (!Number.isFinite(num)) return '0.00';
-  if (isTwoHopPair.value) return num.toFixed(2);
-  return isBnbPair.value ? num.toFixed(10) : num.toFixed(6);
-}
-
 function formatCleanPrice(p: number | string | any): string {
   if (p === undefined || p === null) return '0.00';
   const num = typeof p === 'number' ? p : parseFloat(String(p));
@@ -1867,16 +1859,6 @@ function stepAmount(direction: number) {
   orderAmount.value = isTwoHopPair.value
     ? parseFloat(rawNext.toFixed(6))
     : Math.max(1, Math.round(rawNext));
-}
-
-function formatCompactNumber(val: number | string): string {
-  const n = Number(val);
-  if (!Number.isFinite(n)) return '0';
-  const sign = n < 0 ? '-' : '';
-  const abs = Math.abs(n);
-  if (abs >= 1_000_000) return sign + (abs / 1_000_000).toFixed(1) + 'M';
-  if (abs >= 1_000) return sign + (abs / 1_000).toFixed(1) + 'K';
-  return sign + abs.toLocaleString();
 }
 
 const mobileDisplayedAsks = computed(() => {
@@ -2291,7 +2273,6 @@ const asks = ref<OrderBookEntry[]>([]);
 const bids = ref<OrderBookEntry[]>([]);
 const trades = ref<TradeEntry[]>([]);
 const myOpenOrders = ref<OpenOrder[]>([]);
-let nextOrderId = 1000;
 
 // Computed Spread
 const spread = computed(() => {
@@ -2885,11 +2866,6 @@ function calcDepth(amount: number, maxDepth: number) {
   return Math.min(100, Math.round((amount / maxDepth) * 100));
 }
 
-function shortAddress(addr: string) {
-  if (!addr) return '';
-  return addr.slice(0, 6) + '...' + addr.slice(-4);
-}
-
 function selectOrderType(t: 'Limit' | 'Market') {
   orderType.value = t;
   if (t === 'Limit') {
@@ -3044,15 +3020,6 @@ const explorerBaseUrl = computed(() => {
     : 'https://proximax-foundry.github.io/web-explorer-vuejs/#/tx';
 });
 
-function formatSignDecimal(val: number, maxDecimals = 8): string {
-  if (val === undefined || val === null || !Number.isFinite(val)) return '0';
-  const raw = String(val);
-  if (raw.includes('e') || raw.includes('E')) {
-    return val.toFixed(maxDecimals).replace(/\.?0+$/, '') || '0';
-  }
-  return raw;
-}
-
 function getSignerAccount(): any {
   if (!activeAccount.value) {
     // Strictly refuse to sign when no active account is loaded
@@ -3161,8 +3128,8 @@ async function handleTradeButtonClick() {
     router.push("/wallets");
     return;
   }
-  // Only require session password unlock on Mainnet
-  if (getActiveNetworkId() === 184 && !sessionTradingPrivateKey.value) {
+  // Only require session password unlock on Mainnet (validate active account signer, never accept stale session key!)
+  if (getActiveNetworkId() === 184 && !getSignerAccount()) {
     pendingAction.value = "order";
     showPasswordModal.value = true;
     passwordError.value = "";

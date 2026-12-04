@@ -269,7 +269,11 @@ export function buildAndSignL1TxPlan(signer: Account, txPlan: L1TxPlan): SignedT
       if (expectedXpxMosaic && mHex !== expectedXpxMosaic) {
         throw new Error(`Security refusal: TRANSFER_UI_FEE attempted to transfer non-XPX mosaic (${mHex})`);
       }
-      const feeAmtBi = BigInt(/^\d+$/.test(String(desc.amountAtomic || '0')) ? String(desc.amountAtomic || '0') : '0');
+      const amtStr = String(desc.amountAtomic || '').trim();
+      if (!/^\d+$/.test(amtStr)) {
+        throw new Error('Security refusal: TRANSFER_UI_FEE amountAtomic is malformed');
+      }
+      const feeAmtBi = BigInt(amtStr);
       if (feeAmtBi <= BigInt(0) || feeAmtBi > CLIENT_MAX_UI_FEE_ATOMIC) {
         throw new Error(`Security refusal: TRANSFER_UI_FEE amount (${feeAmtBi.toString()}) out of safe bounds`);
       }
@@ -361,7 +365,17 @@ export async function announceSignedL1Tx(
       pair,
     }),
   });
-  return await res.json();
+  let parsed: any = null;
+  try {
+    parsed = await res.json();
+  } catch (_) {}
+  if (!res.ok) {
+    return {
+      ok: false,
+      error: (parsed && (parsed.error || parsed.message)) || `HTTP ${res.status} announcing signed transaction`,
+    };
+  }
+  return parsed || { ok: false, error: 'Empty response from L1 announce endpoint' };
 }
 
 /**
@@ -375,7 +389,22 @@ export async function fetchL1TransactionStatus(
   const qs = new URLSearchParams({ hash });
   if (pair) qs.set('pair', pair);
   const res = await fetch(`${apiBase}/api/l1-exchange/tx-status?${qs.toString()}`);
-  return await res.json();
+  let parsed: any = null;
+  try {
+    parsed = await res.json();
+  } catch (_) {}
+  if (!res.ok) {
+    return {
+      ok: false,
+      hash,
+      group: 'unknown',
+      stage: 'broadcasting',
+      status: `HTTP_${res.status}`,
+      height: null,
+      error: (parsed && parsed.error) || `HTTP ${res.status} querying transaction status`,
+    };
+  }
+  return parsed;
 }
 
 /**
@@ -528,7 +557,17 @@ export async function submitGaslessL1Trade(
       userCosignature,
     }),
   });
-  return await res.json();
+  let parsed: any = null;
+  try {
+    parsed = await res.json();
+  } catch (_) {}
+  if (!res.ok) {
+    return {
+      ok: false,
+      error: (parsed && (parsed.error || parsed.message)) || `HTTP ${res.status} submitting gasless trade`,
+    };
+  }
+  return parsed || { ok: false, error: 'Empty response from gasless submit endpoint' };
 }
 
 /**
@@ -583,9 +622,10 @@ export function signBridgeWithdrawTransfer(
   if (!/^\d+$/.test(amtRaw)) {
     throw new Error('Bridge withdrawal amountAtomic must be a positive integer string');
   }
+  const MAX_UINT64_BI = (BigInt(1) << BigInt(64)) - BigInt(1);
   const amtBi = BigInt(amtRaw);
-  if (amtBi <= BigInt(0)) {
-    throw new Error('Bridge withdrawal amount must be greater than zero');
+  if (amtBi <= BigInt(0) || amtBi > MAX_UINT64_BI) {
+    throw new Error('Bridge withdrawal amount is out of valid UInt64 bounds');
   }
   const memo = String(instruction.message || '').trim();
   const memoMatch = memo.match(/^BSC:(0x[0-9a-fA-F]{40})$/);

@@ -541,11 +541,21 @@ async function verifyManualDeposit() {
 async function ensureMetaMaskOnBsc(): Promise<ethers.Signer> {
   const eth = (window as any).ethereum;
   if (!eth) throw new Error('MetaMask is not installed. Use Direct Address mode instead.');
-  const targetChainId = Number(bridgeInfo.value?.bsc?.chainId || 97);
+  const targetChainId = Number(bridgeInfo.value?.bsc?.chainId);
+  if (targetChainId !== 56 && targetChainId !== 97) {
+    throw new Error('Bridge network configuration is still loading — please refresh and try again.');
+  }
   const hexChainId = '0x' + targetChainId.toString(16);
   await eth.request({ method: 'eth_requestAccounts' });
-  const currentHex = await eth.request({ method: 'eth_chainId' });
-  if (String(currentHex).toLowerCase() !== hexChainId.toLowerCase()) {
+  const accounts = await eth.request({ method: 'eth_accounts' });
+  if (!Array.isArray(accounts) || !accounts.length) {
+    throw new Error('No MetaMask account selected. Please unlock MetaMask and select an account.');
+  }
+  const rawChainId = await eth.request({ method: 'eth_chainId' });
+  const currentHex = typeof rawChainId === 'number'
+    ? '0x' + rawChainId.toString(16)
+    : String(rawChainId || '').trim().toLowerCase();
+  if (currentHex !== hexChainId.toLowerCase()) {
     await eth.request({ method: 'wallet_switchEthereumChain', params: [{ chainId: hexChainId }] });
   }
   const provider = new ethers.BrowserProvider(eth);
@@ -602,8 +612,16 @@ async function submitSiriusWithdraw() {
   setNotice('');
   try {
     const recipient = bscRecipient.value.trim();
-    if (!ethers.isAddress(recipient)) {
-      throw new Error('Enter a valid BSC recipient address (0x...)');
+    if (!ethers.isAddress(recipient) || /^0x0{40}$/i.test(recipient)) {
+      throw new Error('Enter a valid non-zero BSC recipient address (0x...)');
+    }
+    const requestedWithdrawFloat = Number(withdrawAmount.value);
+    if (!Number.isFinite(requestedWithdrawFloat) || requestedWithdrawFloat <= 0) {
+      throw new Error('Enter a valid withdrawal amount');
+    }
+    const availableBal = token.value === 'BNB' ? Number(props.bnbBalance || 0) : Number(props.usdtBalance || 0);
+    if (requestedWithdrawFloat > availableBal + 1e-9) {
+      throw new Error(`Insufficient ${token.value} balance (available: ${availableBal.toFixed(token.value === 'BNB' ? 6 : 2)} ${token.value})`);
     }
     const instrRes = await axios.post(`${props.apiBase}/api/bridge/withdraw/quote`, {
       token: token.value,
