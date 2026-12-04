@@ -418,28 +418,40 @@ async function copyText(val: string) {
   } catch (_) {}
 }
 
+let bridgeLoadSeq = 0;
+let transfersReqSeq = 0;
+
 async function loadBridgeData() {
   if (!props.apiBase) return;
+  const reqSeq = ++bridgeLoadSeq;
+  const reqApiBase = props.apiBase;
+  const reqSiriusAddr = props.siriusAddress;
   statusNotice.value = '';
   try {
-    const infoRes = await axios.get(`${props.apiBase}/api/bridge/info`, { timeout: 6000 });
+    const infoRes = await axios.get(`${reqApiBase}/api/bridge/info`, { timeout: 6000 });
+    if (!isBridgeModalAlive || reqSeq !== bridgeLoadSeq || props.apiBase !== reqApiBase) return;
     bridgeInfo.value = infoRes.data;
   } catch (err: any) {
+    if (!isBridgeModalAlive || reqSeq !== bridgeLoadSeq) return;
     setNotice(err?.response?.data?.error || 'Could not load bridge configuration.', 'error');
     return;
   }
 
-  if (props.siriusAddress) {
+  if (reqSiriusAddr) {
     try {
-      const depRes = await axios.get(`${props.apiBase}/api/bridge/deposit-address`, {
-        params: { siriusAddress: props.siriusAddress },
+      const depRes = await axios.get(`${reqApiBase}/api/bridge/deposit-address`, {
+        params: { siriusAddress: reqSiriusAddr },
         timeout: 6000,
       });
+      if (!isBridgeModalAlive || reqSeq !== bridgeLoadSeq || props.siriusAddress !== reqSiriusAddr) return;
       personalDeposit.value = depRes.data;
     } catch (_) {
+      if (!isBridgeModalAlive || reqSeq !== bridgeLoadSeq || props.siriusAddress !== reqSiriusAddr) return;
       personalDeposit.value = null;
     }
     fetchTransfers();
+  } else {
+    personalDeposit.value = null;
   }
 }
 
@@ -451,6 +463,7 @@ async function fetchReserves(force = false) {
       params: force ? { refresh: '1' } : {},
       timeout: 8000,
     });
+    if (!isBridgeModalAlive) return;
     reservesReport.value = res.data;
   } catch (_) {} finally {
     loadingReserves.value = false;
@@ -459,11 +472,14 @@ async function fetchReserves(force = false) {
 
 async function fetchTransfers() {
   if (!props.apiBase || !props.siriusAddress) return;
+  const reqSeq = ++transfersReqSeq;
+  const reqAddr = props.siriusAddress;
   try {
     const res = await axios.get(`${props.apiBase}/api/bridge/transfers`, {
-      params: { address: props.siriusAddress, limit: 20 },
+      params: { address: reqAddr, limit: 20 },
       timeout: 6000,
     });
+    if (!isBridgeModalAlive || reqSeq !== transfersReqSeq || props.siriusAddress !== reqAddr) return;
     transfers.value = Array.isArray(res.data?.transfers) ? res.data.transfers : [];
   } catch (_) {}
 }
@@ -563,7 +579,10 @@ async function ensureMetaMaskOnBsc(): Promise<ethers.Signer> {
 }
 
 async function depositViaMetaMask() {
+  if (depositingMetaMask.value) return;
   if (!bridgeInfo.value?.bsc?.vaultAddress || !props.siriusAddress) return;
+  const reqSiriusAddr = props.siriusAddress;
+  const reqToken = token.value;
   depositingMetaMask.value = true;
   setNotice('');
   try {
@@ -571,11 +590,14 @@ async function depositViaMetaMask() {
     if (amountWei <= BigInt(0)) throw new Error('Enter a valid deposit amount');
 
     const signer = await ensureMetaMaskOnBsc();
+    if (!isBridgeModalAlive || props.siriusAddress !== reqSiriusAddr || token.value !== reqToken) {
+      throw new Error('Bridge modal state changed during MetaMask confirmation — please retry.');
+    }
     const vault = new ethers.Contract(bridgeInfo.value.bsc.vaultAddress, bridgeInfo.value.vaultAbi, signer);
 
     let tx: any;
-    if (token.value === 'BNB') {
-      tx = await vault.depositBNB(props.siriusAddress, { value: amountWei });
+    if (reqToken === 'BNB') {
+      tx = await vault.depositBNB(reqSiriusAddr, { value: amountWei });
     } else {
       const usdtAddr = activeTokenMeta.value?.bscTokenAddress;
       if (!usdtAddr) throw new Error('USDT contract address unavailable');
@@ -589,7 +611,7 @@ async function depositViaMetaMask() {
       const appRec = await appTx.wait();
       if (!appRec || appRec.status !== 1) throw new Error('USDT approval transaction failed on BSC');
       setNotice('Step 2/2: Confirm USDT deposit in MetaMask...', 'info');
-      tx = await vault.depositToken(usdtAddr, amountWei, props.siriusAddress);
+      tx = await vault.depositToken(usdtAddr, amountWei, reqSiriusAddr);
     }
 
     setNotice(`Sent on BSC (${shortAddr(tx.hash)}). Waiting for receipt...`, 'info');
@@ -606,7 +628,10 @@ async function depositViaMetaMask() {
 }
 
 async function submitSiriusWithdraw() {
+  if (submittingWithdraw.value) return;
   if (!props.apiBase) return;
+  const reqToken = token.value;
+  const reqSiriusAddr = props.siriusAddress;
   submittingWithdraw.value = true;
   latestWithdrawProof.value = null;
   setNotice('');
@@ -619,15 +644,18 @@ async function submitSiriusWithdraw() {
     if (!Number.isFinite(requestedWithdrawFloat) || requestedWithdrawFloat <= 0) {
       throw new Error('Enter a valid withdrawal amount');
     }
-    const availableBal = token.value === 'BNB' ? Number(props.bnbBalance || 0) : Number(props.usdtBalance || 0);
+    const availableBal = reqToken === 'BNB' ? Number(props.bnbBalance || 0) : Number(props.usdtBalance || 0);
     if (requestedWithdrawFloat > availableBal + 1e-9) {
-      throw new Error(`Insufficient ${token.value} balance (available: ${availableBal.toFixed(token.value === 'BNB' ? 6 : 2)} ${token.value})`);
+      throw new Error(`Insufficient ${reqToken} balance (available: ${availableBal.toFixed(reqToken === 'BNB' ? 6 : 2)} ${reqToken})`);
     }
     const instrRes = await axios.post(`${props.apiBase}/api/bridge/withdraw/quote`, {
-      token: token.value,
+      token: reqToken,
       amount: String(withdrawAmount.value),
       bscRecipient: recipient,
     });
+    if (!isBridgeModalAlive || token.value !== reqToken || props.siriusAddress !== reqSiriusAddr) {
+      throw new Error('Wallet account or token changed during withdrawal quote — please retry.');
+    }
     if (!instrRes.data?.ok || !instrRes.data?.siriusTransfer) {
       throw new Error(instrRes.data?.error || 'Could not prepare withdrawal');
     }
@@ -701,6 +729,7 @@ async function submitSiriusWithdraw() {
 }
 
 async function claimWithdrawOnBsc(proof: any) {
+  if (claimingOnBsc.value) return;
   if (!proof || !bridgeInfo.value?.vaultAbi || !bridgeInfo.value?.bsc?.vaultAddress) return;
   claimingOnBsc.value = true;
   setNotice('');

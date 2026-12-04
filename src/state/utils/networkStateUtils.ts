@@ -11,6 +11,7 @@ const sessionNetworkName = "networkName";
 const sessionNetworkIndex = "network";
 const sessionSelectedAPINode = "selectedChainNode";
 const lastAccessNetworkName = "lastAccessNetworkName";
+let networkGeneration = 0;
 
 export class NetworkStateUtils{
 
@@ -63,6 +64,7 @@ export class NetworkStateUtils{
   }
 
   static updateNetworkProfile(): void{
+    networkGeneration += 1;
     const chainProfile = new ChainProfile(networkState.chainNetworkName);
     chainProfile.init();
     if (networkState.chainNetworkName === "Sirius Testnet 2" || networkState.chainNetworkName === "Sirius Mainnet" || networkState.chainNetworkName === "Sirius Testnet 1") {
@@ -188,17 +190,25 @@ export class NetworkStateUtils{
       return false;
     }
 
-    try {
-      let chainAPICall = AppState.chainAPI as ChainAPICall;
+    const expectedGeneration = networkGeneration;
+    const expectedNetworkName = networkState.chainNetworkName;
+    const chainAPICall = AppState.chainAPI as ChainAPICall;
 
+    try {
       const chainHeight = await chainAPICall.chainAPI.getBlockchainHeight();
-    
+      if (networkGeneration !== expectedGeneration || networkState.chainNetworkName !== expectedNetworkName) {
+        return false;
+      }
+
       const config = await ChainUtils.getChainConfig(chainHeight, chainAPICall.chainConfigAPI);
-    
-      const chainProfileConfigStore = new ChainProfileConfig(networkState.chainNetworkName);
-    
+      if (networkGeneration !== expectedGeneration || networkState.chainNetworkName !== expectedNetworkName) {
+        return false;
+      }
+
+      const chainProfileConfigStore = new ChainProfileConfig(expectedNetworkName);
+
       chainProfileConfigStore.init();
-    
+
       if (typeof config !== "string") {
           config.chainHeight = chainHeight;
           chainProfileConfigStore.updateConfig(config);

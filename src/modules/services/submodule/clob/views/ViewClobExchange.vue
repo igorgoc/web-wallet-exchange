@@ -3000,6 +3000,17 @@ function lockTradingSession() {
     sessionStorage.removeItem(SESSION_STORAGE_PREFIX + rawAddr);
     sessionStorage.removeItem(LEGACY_SESSION_STORAGE_PREFIX + rawAddr);
   }
+  // Sweep any previously unlocked account session keys so zero stale keys linger across account/network switches
+  try {
+    const keysToRemove: string[] = [];
+    for (let i = 0; i < sessionStorage.length; i++) {
+      const k = sessionStorage.key(i);
+      if (k && (k.startsWith(SESSION_STORAGE_PREFIX) || k.startsWith(LEGACY_SESSION_STORAGE_PREFIX))) {
+        keysToRemove.push(k);
+      }
+    }
+    keysToRemove.forEach((k) => sessionStorage.removeItem(k));
+  } catch (_) {}
 }
 
 function getActiveNetworkId(): number {
@@ -3060,10 +3071,13 @@ function getSignerAccount(): any {
       const pwd = new Password(walletPassword.value);
       const priv = WalletUtils.decryptPrivateKey(pwd, activeAccount.value.encrypted, activeAccount.value.iv);
       if (priv && priv.length === 64) {
-        setTradingSessionKey(priv);
-        walletPassword.value = '';
-        passwordError.value = '';
-        return Account.createFromPrivateKey(priv, netId, 1);
+        const acc = Account.createFromPrivateKey(priv, netId, 1);
+        if (acc.publicKey.toLowerCase() === activeAccount.value.publicKey.toLowerCase()) {
+          setTradingSessionKey(priv);
+          walletPassword.value = '';
+          passwordError.value = '';
+          return acc;
+        }
       }
     } catch (_) {}
   }
@@ -3278,6 +3292,14 @@ async function submitOrder() {
           return;
         }
         const activeNetId = getActiveNetworkId();
+        if (
+          !activeAccount.value ||
+          activeAccount.value.publicKey.toLowerCase() !== signer.publicKey.toLowerCase() ||
+          activeNetId !== signer.address.networkType
+        ) {
+          showToast('Account Changed', 'Active wallet or network changed during quote — please submit again.', 'warning', 5000);
+          return;
+        }
         const useSynced = runtimeMosaicsNetworkId.value === activeNetId;
         const env = (typeof import.meta !== 'undefined' && (import.meta as any).env) || {};
         const expectedQuoteMosaicId = pairParam === 'xpx_bnb'
@@ -3344,6 +3366,15 @@ async function submitOrder() {
       if (!quote.ok || !quote.txPlan || !Array.isArray(quote.txPlan.transactions) || quote.txPlan.transactions.length === 0) {
         const msg = quote.error || (Array.isArray(quote.warnings) && quote.warnings[0]) || 'Could not prepare order.';
         showToast('Order Rejected', msg, 'warning', 7000);
+        return;
+      }
+
+      if (
+        !activeAccount.value ||
+        activeAccount.value.publicKey.toLowerCase() !== signer.publicKey.toLowerCase() ||
+        getActiveNetworkId() !== signer.address.networkType
+      ) {
+        showToast('Account Changed', 'Active wallet or network changed during quote — please submit again.', 'warning', 5000);
         return;
       }
 
@@ -3479,6 +3510,14 @@ async function cancelOrder(
       const plan = await planRes.json();
       if (!plan.ok || !plan.txPlan) {
         if (!options.silent) showToast('Cancel Failed', plan.error || 'Active order not found.', 'warning');
+        return false;
+      }
+      if (
+        !activeAccount.value ||
+        activeAccount.value.publicKey.toLowerCase() !== signer.publicKey.toLowerCase() ||
+        getActiveNetworkId() !== signer.address.networkType
+      ) {
+        if (!options.silent) showToast('Account Changed', 'Active wallet or network changed — cancellation aborted.', 'warning');
         return false;
       }
       const signedCancel = buildAndSignL1TxPlan(signer, plan.txPlan);
