@@ -513,7 +513,7 @@
           <div class="panel-header border-none pb-1 flex justify-between items-center">
             <span class="font-bold">Spot</span>
             <button 
-              v-if="getActiveNetworkId() === 184 && sessionTradingPrivateKey" 
+              v-if="getActiveNetworkId() === 184 && isTradingSessionUnlocked" 
               type="button" 
               @click="lockTradingSession" 
               class="lock-session-pill"
@@ -653,7 +653,7 @@
             Connect Wallet
           </button>
           <button 
-            v-else-if="getActiveNetworkId() === 184 && !sessionTradingPrivateKey"
+            v-else-if="getActiveNetworkId() === 184 && !isTradingSessionUnlocked"
             type="button"
             class="submit-trade-btn btn-unlock"
             @click="pendingAction = 'order'; showPasswordModal = true; passwordError = ''"
@@ -789,7 +789,7 @@
               Connect your wallet to start trading
             </div>
             <button
-              v-if="activeAccount && getActiveNetworkId() === 184 && sessionTradingPrivateKey"
+              v-if="activeAccount && getActiveNetworkId() === 184 && isTradingSessionUnlocked"
               type="button"
               @click="lockTradingSession"
               class="lock-session-pill flex-shrink-0"
@@ -961,7 +961,7 @@
             Connect Wallet
           </button>
           <button 
-            v-else-if="getActiveNetworkId() === 184 && !sessionTradingPrivateKey"
+            v-else-if="getActiveNetworkId() === 184 && !isTradingSessionUnlocked"
             type="button"
             class="submit-trade-btn btn-unlock text-sm py-3"
             @click="pendingAction = 'order'; showPasswordModal = true; passwordError = ''"
@@ -1417,6 +1417,10 @@ import {
 } from 'tsjs-xpx-chain-sdk';
 import { WalletUtils } from '@/util/walletUtils';
 import { WalletStateUtils } from '@/state/utils/walletStateUtils';
+import {
+  createMemoryTradingSession,
+  DEFAULT_TRADING_SESSION_TIMEOUT_MS,
+} from '../tradingSession';
 import {
   getClobApiBase,
   getClobWsBase,
@@ -2938,42 +2942,24 @@ function setAmountPct(pct: number) {
   }
 }
 
-const sessionTradingPrivateKey = ref<string | null>(null);
+// Single in-memory holder (`memoryTradingSession`); reactive ref stores boolean unlock state only (zero key duplication)
+const isTradingSessionUnlocked = ref<boolean>(false);
 const walletPassword = ref<string>('');
 const passwordError = ref<string>('');
 const showPasswordModal = ref<boolean>(false);
 const pendingAction = ref<string | null>(null);
 const pendingOrderId = ref<number | string | null>(null);
 
-// 20-minute Inactivity Session Timeout (1,200,000 ms) across all networks
-const PASSWORD_EXPIRY_MS = 20 * 60 * 1000;
-let sessionTimer: any = null;
-let unlockedSessionAddr: string | null = null;
-
-const SESSION_STORAGE_PREFIX = '_sirius_dex_session_key_';
-const LEGACY_SESSION_STORAGE_PREFIX = '_clob_testnet_key_';
+// 20-minute Inactivity Session Timeout (1,200,000 ms) across all networks — kept strictly in memory (never in sessionStorage/localStorage)
+const PASSWORD_EXPIRY_MS = DEFAULT_TRADING_SESSION_TIMEOUT_MS;
+const memoryTradingSession = createMemoryTradingSession(PASSWORD_EXPIRY_MS);
 
 function setTradingSessionKey(priv: string) {
-  sessionTradingPrivateKey.value = priv;
-  const rawAddr = (activeAccount.value?.address || '').replace(/[- ]/g, '').toUpperCase();
-  if (unlockedSessionAddr && unlockedSessionAddr !== rawAddr) {
-    sessionStorage.removeItem(SESSION_STORAGE_PREFIX + unlockedSessionAddr);
-    sessionStorage.removeItem(LEGACY_SESSION_STORAGE_PREFIX + unlockedSessionAddr);
-  }
-  // Persist strictly to sessionStorage for page reloads during active browser session (never in persistent localStorage)
-  if (rawAddr) {
-    sessionStorage.setItem(SESSION_STORAGE_PREFIX + rawAddr, priv);
-    sessionStorage.removeItem(LEGACY_SESSION_STORAGE_PREFIX + rawAddr);
-    unlockedSessionAddr = rawAddr;
-  }
-  // Enforce 20-minute inactivity session expiration across all networks
-  if (sessionTimer) {
-    clearTimeout(sessionTimer);
-  }
-  sessionTimer = setTimeout(() => {
+  memoryTradingSession.setKey(priv, () => {
     lockTradingSession();
     showToast('Session Locked', 'Trading session locked after 20 minutes of inactivity.', 'info', 4000);
-  }, PASSWORD_EXPIRY_MS);
+  });
+  isTradingSessionUnlocked.value = true;
 }
 
 function closePasswordModal() {
@@ -2985,32 +2971,8 @@ function closePasswordModal() {
 }
 
 function lockTradingSession() {
-  sessionTradingPrivateKey.value = null;
-  if (sessionTimer) {
-    clearTimeout(sessionTimer);
-    sessionTimer = null;
-  }
-  if (unlockedSessionAddr) {
-    sessionStorage.removeItem(SESSION_STORAGE_PREFIX + unlockedSessionAddr);
-    sessionStorage.removeItem(LEGACY_SESSION_STORAGE_PREFIX + unlockedSessionAddr);
-    unlockedSessionAddr = null;
-  }
-  const rawAddr = (activeAccount.value?.address || '').replace(/[- ]/g, '').toUpperCase();
-  if (rawAddr) {
-    sessionStorage.removeItem(SESSION_STORAGE_PREFIX + rawAddr);
-    sessionStorage.removeItem(LEGACY_SESSION_STORAGE_PREFIX + rawAddr);
-  }
-  // Sweep any previously unlocked account session keys so zero stale keys linger across account/network switches
-  try {
-    const keysToRemove: string[] = [];
-    for (let i = 0; i < sessionStorage.length; i++) {
-      const k = sessionStorage.key(i);
-      if (k && (k.startsWith(SESSION_STORAGE_PREFIX) || k.startsWith(LEGACY_SESSION_STORAGE_PREFIX))) {
-        keysToRemove.push(k);
-      }
-    }
-    keysToRemove.forEach((k) => sessionStorage.removeItem(k));
-  } catch (_) {}
+  memoryTradingSession.clear();
+  isTradingSessionUnlocked.value = false;
 }
 
 function getActiveNetworkId(): number {
@@ -3039,9 +3001,10 @@ function getSignerAccount(): any {
 
   const netId = getActiveNetworkId();
 
-  if (sessionTradingPrivateKey.value) {
+  const inMemoryPriv = memoryTradingSession.getKey();
+  if (inMemoryPriv) {
     try {
-      const acc = Account.createFromPrivateKey(sessionTradingPrivateKey.value, netId, 1);
+      const acc = Account.createFromPrivateKey(inMemoryPriv, netId, 1);
       if (acc.publicKey.toLowerCase() === activeAccount.value.publicKey.toLowerCase()) {
         return acc;
       }
@@ -3050,19 +3013,6 @@ function getSignerAccount(): any {
     } catch (_) {
       lockTradingSession();
     }
-  }
-
-  // Resolve active session key from sessionStorage if available (always re-arming 20-min timer)
-  const rawAddr = (activeAccount.value.address || '').replace(/[- ]/g, '').toUpperCase();
-  const stored = sessionStorage.getItem(SESSION_STORAGE_PREFIX + rawAddr) || sessionStorage.getItem(LEGACY_SESSION_STORAGE_PREFIX + rawAddr);
-  if (stored) {
-    try {
-      const acc = Account.createFromPrivateKey(stored, netId, 1);
-      if (acc.publicKey.toLowerCase() === activeAccount.value.publicKey.toLowerCase()) {
-        setTradingSessionKey(stored);
-        return acc;
-      }
-    } catch (_) {}
   }
 
   // Try inline password if entered
@@ -4363,10 +4313,7 @@ onUnmounted(() => {
   stopPendingTxTimers();
   disconnectClobWs();
   clearChartOrderLines();
-  if (sessionTimer) {
-    clearTimeout(sessionTimer);
-    sessionTimer = null;
-  }
+  lockTradingSession();
   if (faucetPoller) {
     clearInterval(faucetPoller);
     faucetPoller = null;

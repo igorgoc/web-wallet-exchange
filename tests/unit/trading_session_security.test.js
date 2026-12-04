@@ -1,0 +1,218 @@
+const test = require('node:test');
+const assert = require('node:assert');
+const fs = require('node:fs');
+const path = require('node:path');
+const vm = require('node:vm');
+const ts = require('typescript');
+
+const ROOT = path.resolve(__dirname, '../..');
+const TRADING_SESSION_TS = path.join(
+  ROOT,
+  'src/modules/services/submodule/clob/tradingSession.ts'
+);
+
+function loadTradingSessionModule(storageGlobals) {
+  const src = fs.readFileSync(TRADING_SESSION_TS, 'utf8');
+  const transpiled = ts.transpileModule(src, {
+    compilerOptions: {
+      module: ts.ModuleKind.CommonJS,
+      target: ts.ScriptTarget.ES2020,
+    },
+  }).outputText;
+
+  const moduleObj = { exports: {} };
+  const sandbox = {
+    module: moduleObj,
+    exports: moduleObj.exports,
+    setTimeout,
+    clearTimeout,
+    ...storageGlobals,
+  };
+  vm.runInNewContext(transpiled, sandbox, { filename: 'tradingSession.ts' });
+  return moduleObj.exports;
+}
+
+function makeForbiddenStorage(name) {
+  const calls = [];
+  return {
+    calls,
+    storage: {
+      getItem(k) {
+        calls.push({ op: 'getItem', key: k });
+        throw new Error(`${name}.getItem must NEVER be called for trading keys`);
+      },
+      setItem(k, v) {
+        calls.push({ op: 'setItem', key: k, value: v });
+        throw new Error(`${name}.setItem must NEVER be called for trading keys`);
+      },
+      removeItem(k) {
+        calls.push({ op: 'removeItem', key: k });
+      },
+      clear() {
+        calls.push({ op: 'clear' });
+      },
+      get length() {
+        return 0;
+      },
+    },
+  };
+}
+
+test('P0-1: MemoryTradingSession never reads or writes sessionStorage or localStorage', async () => {
+  const ss = makeForbiddenStorage('sessionStorage');
+  const ls = makeForbiddenStorage('localStorage');
+  const mod = loadTradingSessionModule({
+    sessionStorage: ss.storage,
+    localStorage: ls.storage,
+  });
+
+  assert.strictEqual(
+    mod.DEFAULT_TRADING_SESSION_TIMEOUT_MS,
+    20 * 60 * 1000,
+    'Default inactivity lock must remain 20 minutes'
+  );
+
+  const session = mod.createMemoryTradingSession(50);
+  const fakePrivKey = 'a'.repeat(64);
+  let expired = false;
+
+  assert.strictEqual(session.getKey(), null);
+  session.setKey(fakePrivKey, () => {
+    expired = true;
+  });
+  assert.strictEqual(session.getKey(), fakePrivKey);
+
+  // Zero browser storage calls during unlock
+  assert.strictEqual(ss.calls.length, 0, 'sessionStorage must not be touched');
+  assert.strictEqual(ls.calls.length, 0, 'localStorage must not be touched');
+
+  // Simulated page reload creates a fresh session instance -> key is NOT persisted
+  const reloadedSession = mod.createMemoryTradingSession(50);
+  assert.strictEqual(reloadedSession.getKey(), null, 'Reloaded session must require password re-entry');
+
+  // Inactivity timeout clears in-memory key automatically
+  await new Promise((r) => setTimeout(r, 80));
+  assert.strictEqual(expired, true, 'Inactivity callback must fire');
+  assert.strictEqual(session.getKey(), null, 'In-memory key must be cleared on timeout');
+  assert.strictEqual(ss.calls.length, 0, 'sessionStorage must remain untouched after lock');
+  assert.strictEqual(ls.calls.length, 0, 'localStorage must remain untouched after lock');
+});
+
+test('P0-1: No source file in src/ writes plaintext trading keys to sessionStorage or localStorage', () => {
+  const srcDir = path.join(ROOT, 'src');
+  const offending = [];
+
+  function walk(dir) {
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) {
+        walk(full);
+      } else if (entry.name.endsWith('.ts') || entry.name.endsWith('.vue') || entry.name.endsWith('.js')) {
+        const content = fs.readFileSync(full, 'utf8');
+        if (
+          /sessionStorage\.(setItem|getItem)\s*\([^)]*(_sirius_dex_session_key_|_clob_testnet_key_)/.test(content) ||
+          /localStorage\.(setItem|getItem)\s*\([^)]*(_sirius_dex_session_key_|_clob_testnet_key_)/.test(content)
+        ) {
+          offending.push(path.relative(ROOT, full));
+        }
+      }
+    }
+  }
+  walk(srcDir);
+  assert.deepStrictEqual(
+    offending,
+    [],
+    `Found plaintext trading key storage access in: ${offending.join(', ')}`
+  );
+
+  const clobView = fs.readFileSync(
+    path.join(ROOT, 'src/modules/services/submodule/clob/views/ViewClobExchange.vue'),
+    'utf8'
+  );
+  assert.ok(
+    !clobView.includes('_sirius_dex_session_key_') && !clobView.includes('_clob_testnet_key_'),
+    'ViewClobExchange.vue must not reference sessionStorage key prefixes'
+  );
+  assert.ok(
+    clobView.includes('createMemoryTradingSession'),
+    'ViewClobExchange.vue must use memory-only trading session'
+  );
+  assert.ok(
+    !clobView.includes('sessionTradingPrivateKey'),
+    'ViewClobExchange.vue must not keep a duplicate reactive ref copy of the private key'
+  );
+
+  const mainTs = fs.readFileSync(path.join(ROOT, 'src/main.ts'), 'utf8');
+  assert.ok(
+    mainTs.includes('purgeLegacyTradingSessionKeys()'),
+    'src/main.ts must purge legacy plaintext session keys once on startup'
+  );
+});
+
+test('P0-1C: purgeLegacyTradingSessionKeys removes legacy keys from sessionStorage/localStorage while preserving unrelated keys', () => {
+  const mod = loadTradingSessionModule({});
+
+  function makeMapStorage(initial) {
+    const map = new Map(Object.entries(initial));
+    return {
+      map,
+      get length() { return map.size; },
+      key(i) { return Array.from(map.keys())[i] ?? null; },
+      removeItem(k) { map.delete(k); },
+    };
+  }
+
+  const ss = makeMapStorage({
+    '_sirius_dex_session_key_XABC123': 'a'.repeat(64),
+    '_clob_testnet_key_VXYZ789': 'b'.repeat(64),
+    'loggedInWallet': 'jwt-token',
+    'networkName': 'Sirius Mainnet',
+  });
+  const ls = makeMapStorage({
+    '_clob_testnet_key_VOLD000': 'c'.repeat(64),
+    'lastAccessNetworkName': 'Sirius Mainnet',
+  });
+
+  const removed = mod.purgeLegacyTradingSessionKeys(ss, ls);
+  assert.strictEqual(removed, 3, 'Should purge all 3 legacy plaintext key entries');
+  assert.strictEqual(ss.map.has('_sirius_dex_session_key_XABC123'), false);
+  assert.strictEqual(ss.map.has('_clob_testnet_key_VXYZ789'), false);
+  assert.strictEqual(ls.map.has('_clob_testnet_key_VOLD000'), false);
+  assert.strictEqual(ss.map.get('loggedInWallet'), 'jwt-token', 'Unrelated sessionStorage keys must be preserved');
+  assert.strictEqual(ls.map.get('lastAccessNetworkName'), 'Sirius Mainnet', 'Unrelated localStorage keys must be preserved');
+});
+
+test('P0-2: Cloudflare public/_headers enforces strict CSP & anti-clickjacking; index.html has no inline scripts or meta X-Frame-Options', () => {
+  const headersPath = path.join(ROOT, 'public/_headers');
+  assert.ok(fs.existsSync(headersPath), 'public/_headers must exist');
+  const headers = fs.readFileSync(headersPath, 'utf8');
+
+  assert.ok(headers.includes("frame-ancestors 'none'"), 'CSP must include frame-ancestors none');
+  assert.ok(headers.includes('Strict-Transport-Security:'), 'HSTS header must be set');
+  assert.ok(headers.includes('X-Content-Type-Options: nosniff'), 'X-Content-Type-Options must be nosniff');
+  assert.ok(headers.includes('Referrer-Policy:'), 'Referrer-Policy must be set');
+
+  const scriptSrcMatch = headers.match(/script-src\s+([^;]+)/);
+  assert.ok(scriptSrcMatch, 'CSP must define script-src');
+  assert.ok(
+    !scriptSrcMatch[1].includes("'unsafe-inline'"),
+    'script-src must NOT allow unsafe-inline'
+  );
+
+  const connectSrcMatch = headers.match(/connect-src\s+([^;]+)/);
+  assert.ok(connectSrcMatch, 'CSP must define connect-src');
+  assert.ok(
+    !/\s(?:https?|wss?):\s/.test(` ${connectSrcMatch[1]} `),
+    'connect-src must NOT allow wildcard scheme origins (http:/https:/ws:/wss:)'
+  );
+
+  const indexHtml = fs.readFileSync(path.join(ROOT, 'index.html'), 'utf8');
+  assert.ok(
+    !/<meta[^>]+X-Frame-Options/i.test(indexHtml),
+    'index.html must not set X-Frame-Options in a <meta> tag'
+  );
+  assert.ok(
+    !/<script(?![^>]*\bsrc=)[^>]*>/i.test(indexHtml),
+    'index.html must not contain inline <script> blocks'
+  );
+});

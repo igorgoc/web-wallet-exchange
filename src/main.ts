@@ -13,6 +13,7 @@ import ConfirmationService from 'primevue/confirmationservice';
 import ToastService from 'primevue/toastservice';
 import { walletState } from './state/walletState';
 import { WalletStateUtils } from './state/utils/walletStateUtils';
+import { purgeLegacyTradingSessionKeys } from './modules/services/submodule/clob/tradingSession';
 import { NetworkStateUtils } from './state/utils/networkStateUtils';
 import { ChainUtils } from './util/chainUtils';
 import { ChainAPICall } from './models/REST/chainAPICall';
@@ -269,6 +270,9 @@ const chainSwapIntegration = async () => {
     console.error(e);
   }
 };
+
+// One-time startup purge of any legacy plaintext trading keys left in browser storage from prior builds
+purgeLegacyTradingSessionKeys();
 
 loadThemeConfig();
 chainProfileIntegration();
