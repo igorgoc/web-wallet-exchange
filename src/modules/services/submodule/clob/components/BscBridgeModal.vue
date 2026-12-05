@@ -113,6 +113,10 @@
               <span>Bridge Deposit Fee</span>
               <span class="text-green">Free (0%)</span>
             </div>
+            <div v-if="activeTokenMeta?.maxTotalDeposit > 0" class="summary-row">
+              <span>Vault Total Deposit Cap (TVL)</span>
+              <span class="mono">{{ activeTokenMeta.maxTotalDeposit }} {{ token }}</span>
+            </div>
             <div class="summary-row">
               <span>BSC Vault Contract</span>
               <span class="mono">{{ shortAddr(bridgeInfo?.bsc?.vaultAddress) || 'Not deployed yet' }}</span>
