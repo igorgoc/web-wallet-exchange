@@ -217,26 +217,59 @@ test('P0-2: Cloudflare public/_headers enforces strict CSP & anti-clickjacking; 
   );
 });
 
-test('P1-7: BscBridgeModal validates Sirius deposit address SHA3-256 checksum client-side', async () => {
+test('P1-7: siriusAddressValidation.ts checksum test vectors (valid V, valid X, wrong-network, wrong-checksum, wrong-length)', async () => {
   const sdk = await import('tsjs-xpx-chain-sdk');
-  const { Account, RawAddress, Address } = sdk.default || sdk;
+  const { Account } = sdk.default || sdk;
 
-  const testnetAcc = Account.generateNewAccount(168);
-  const mainnetAcc = Account.generateNewAccount(184);
-  const validTestnet = testnetAcc.address.plain();
-  const validMainnet = mainnetAcc.address.plain();
+  // Transpile & execute the actual siriusAddressValidation.ts module in Node
+  const ts = await import('typescript');
+  const srcPath = path.join(ROOT, 'src/modules/services/submodule/clob/siriusAddressValidation.ts');
+  const tsSource = fs.readFileSync(srcPath, 'utf8');
+  const jsOut = ts.default.transpileModule(tsSource, {
+    compilerOptions: { module: ts.default.ModuleKind.CommonJS, target: ts.default.ScriptTarget.ES2020 },
+  }).outputText;
 
-  // Corrupt the last character with another valid Base32 char [A-Z2-7] (passes charset regex, fails SHA3-256 checksum!)
+  const modExports = {};
+  const modObj = { exports: modExports };
+  const fn = new Function('require', 'module', 'exports', jsOut);
+  fn((id) => {
+    if (id === 'tsjs-xpx-chain-sdk') return sdk.default || sdk;
+    throw new Error(`Unexpected import: ${id}`);
+  }, modObj, modExports);
+  const { validateSiriusDepositAddress } = modObj.exports;
+
+  const validV = Account.generateNewAccount(168).address.plain();
+  const validX = Account.generateNewAccount(184).address.plain();
   const flipLast = (addr) => addr.slice(0, -1) + (addr.endsWith('A') ? 'B' : 'A');
-  const badChecksumTestnet = flipLast(validTestnet);
-  const badChecksumMainnet = flipLast(validMainnet);
 
-  assert.strictEqual(RawAddress.isValidAddress(RawAddress.stringToAddress(validTestnet)), true);
-  assert.strictEqual(RawAddress.isValidAddress(RawAddress.stringToAddress(validMainnet)), true);
-  assert.strictEqual(RawAddress.isValidAddress(RawAddress.stringToAddress(badChecksumTestnet)), false);
-  assert.strictEqual(RawAddress.isValidAddress(RawAddress.stringToAddress(badChecksumMainnet)), false);
-  assert.strictEqual(Address.createFromRawAddress(validTestnet).networkType, 168);
-  assert.strictEqual(Address.createFromRawAddress(validMainnet).networkType, 184);
+  // 1. Valid Testnet ('V', 168)
+  const rValidV = validateSiriusDepositAddress(validV, 168);
+  assert.strictEqual(rValidV.valid, true, 'Valid V address must pass for network 168');
+  assert.strictEqual(rValidV.address, validV);
+
+  // 2. Valid Mainnet ('X', 184)
+  const rValidX = validateSiriusDepositAddress(validX, 184);
+  assert.strictEqual(rValidX.valid, true, 'Valid X address must pass for network 184');
+  assert.strictEqual(rValidX.address, validX);
+
+  // 3. Wrong-network (V on Mainnet 184, X on Testnet 168)
+  const rWrongNet1 = validateSiriusDepositAddress(validV, 184);
+  assert.strictEqual(rWrongNet1.valid, false, 'V address must fail on Mainnet 184');
+  const rWrongNet2 = validateSiriusDepositAddress(validX, 168);
+  assert.strictEqual(rWrongNet2.valid, false, 'X address must fail on Testnet 168');
+
+  // 4. Wrong-checksum (valid [A-Z2-7] charset, 40 chars, right prefix, corrupted last char)
+  const rBadCsumV = validateSiriusDepositAddress(flipLast(validV), 168);
+  assert.strictEqual(rBadCsumV.valid, false, 'Corrupted V checksum must fail');
+  assert.match(rBadCsumV.error, /checksum/i);
+  const rBadCsumX = validateSiriusDepositAddress(flipLast(validX), 184);
+  assert.strictEqual(rBadCsumX.valid, false, 'Corrupted X checksum must fail');
+  assert.match(rBadCsumX.error, /checksum/i);
+
+  // 5. Wrong-length (39 chars & 41 chars & empty)
+  assert.strictEqual(validateSiriusDepositAddress(validV.slice(0, 39), 168).valid, false, '39-char address must fail');
+  assert.strictEqual(validateSiriusDepositAddress(validV + 'A', 168).valid, false, '41-char address must fail');
+  assert.strictEqual(validateSiriusDepositAddress('', 168).valid, false, 'Empty address must fail');
 
   const modalSrc = fs.readFileSync(
     path.join(ROOT, 'src/modules/services/submodule/clob/components/BscBridgeModal.vue'),
@@ -245,13 +278,5 @@ test('P1-7: BscBridgeModal validates Sirius deposit address SHA3-256 checksum cl
   assert.ok(
     modalSrc.includes('validateSiriusDepositAddress'),
     'BscBridgeModal.vue must call validateSiriusDepositAddress before submitting deposits'
-  );
-  const valSrc = fs.readFileSync(
-    path.join(ROOT, 'src/modules/services/submodule/clob/siriusAddressValidation.ts'),
-    'utf8'
-  );
-  assert.ok(
-    valSrc.includes('RawAddress.isValidAddress'),
-    'siriusAddressValidation.ts must verify full SHA3-256 checksum via RawAddress.isValidAddress'
   );
 });

@@ -4141,7 +4141,7 @@ async function syncFromNode() {
   const myGen = ++syncGeneration;
   const pairAtStart = selectedPair.value;
   const pairParam = pairAtStart.toLowerCase().replace('/', '_');
-  const pubKey = activeAccount.value?.publicKey || '1111111111111111111111111111111111111111111111111111111111111111';
+  const pubKey = activeAccount.value?.publicKey || '';
 
   const fetchJsonSafe = async (url: string) => {
     const res = await fetch(url);
