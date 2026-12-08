@@ -12,7 +12,7 @@
 export const SIRIUS_MAINNET_NETWORK_TYPE = 184;
 export const SIRIUS_TESTNET2_NETWORK_TYPE = 168;
 
-const DEFAULT_TESTNET2_API_URL = 'https://sirius-clob-backend.onrender.com';
+const DEFAULT_TESTNET2_API_URL = 'https://sirius-server.tail4843ae.ts.net';
 const LOCAL_DEV_PORT = 8088;
 
 function isLocalHostname(hostname: string): boolean {

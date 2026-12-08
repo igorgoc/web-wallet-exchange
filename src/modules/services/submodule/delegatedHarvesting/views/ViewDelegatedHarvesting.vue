@@ -1168,7 +1168,7 @@ const activeNodeName = computed(() => {
 });
 
 const CSP_ALLOWED_CONNECT_ORIGINS = new Set<string>([
-  "https://sirius-clob-backend.onrender.com",
+  "https://sirius-server.tail4843ae.ts.net",
   "https://betelgeuse.xpxsirius.io",
   "https://betelgeuse.xpxsirius.io:3000",
   "https://arcturus.xpxsirius.io",
