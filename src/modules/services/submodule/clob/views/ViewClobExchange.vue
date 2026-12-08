@@ -17,32 +17,76 @@
           <span>Wallet</span>
         </button>
 
-        <!-- Trading Pair Switcher -->
-        <div class="pair-selector">
-          <button 
+        <!-- Searchable Trading Pair Selector Dropdown -->
+        <div ref="marketSelectorRef" class="pair-selector pair-dropdown-wrap">
+          <button
             type="button"
-            class="pair-tab-btn" 
-            :class="{ active: selectedPair === 'XPX/USDT' }"
-            @click="switchPair('XPX/USDT')"
+            class="pair-dropdown-trigger"
+            :class="{ open: marketDropdownOpen }"
+            @click="toggleMarketDropdown"
+            aria-haspopup="listbox"
+            :aria-expanded="marketDropdownOpen"
           >
-            XPX / USDT
+            <span class="pair-trigger-label">{{ selectedPair.replace('/', ' / ') }}</span>
+            <svg class="pair-chevron" :class="{ rotated: marketDropdownOpen }" viewBox="0 0 20 20" fill="currentColor" aria-hidden="true">
+              <path fill-rule="evenodd" d="M5.23 7.21a.75.75 0 011.06.02L10 11.168l3.71-3.938a.75.75 0 111.08 1.04l-4.25 4.5a.75.75 0 01-1.08 0l-4.25-4.5a.75.75 0 01.02-1.06z" clip-rule="evenodd" />
+            </svg>
           </button>
-          <button 
-            type="button"
-            class="pair-tab-btn" 
-            :class="{ active: selectedPair === 'XPX/BNB' }"
-            @click="switchPair('XPX/BNB')"
-          >
-            XPX / BNB
-          </button>
-          <button 
-            type="button"
-            class="pair-tab-btn" 
-            :class="{ active: selectedPair === 'BNB/USDT' }"
-            @click="switchPair('BNB/USDT')"
-          >
-            BNB / USDT
-          </button>
+
+          <div v-if="marketDropdownOpen" class="pair-dropdown-menu" role="listbox">
+            <div class="pair-search-box">
+              <input
+                v-model="marketSearchQuery"
+                type="text"
+                class="pair-search-input"
+                placeholder="Search markets..."
+                autocomplete="off"
+                spellcheck="false"
+              />
+            </div>
+
+            <div class="pair-quote-tabs">
+              <button
+                v-for="qf in MARKET_QUOTE_FILTERS"
+                :key="qf"
+                type="button"
+                class="pair-quote-tab"
+                :class="{ active: marketQuoteFilter === qf }"
+                @click="marketQuoteFilter = qf"
+              >
+                {{ qf }}
+              </button>
+            </div>
+
+            <div class="pair-list">
+              <div
+                v-for="m in filteredMarkets"
+                :key="m.id"
+                class="pair-list-row"
+                :class="{ active: selectedPair === m.id }"
+                role="option"
+                :aria-selected="selectedPair === m.id"
+                @click="selectMarketFromDropdown(m.id)"
+              >
+                <button
+                  type="button"
+                  class="pair-fav-btn"
+                  :class="{ starred: favoriteMarkets.includes(m.id) }"
+                  :title="favoriteMarkets.includes(m.id) ? 'Remove from favorites' : 'Add to favorites'"
+                  @click.stop="toggleFavoriteMarket(m.id)"
+                >
+                  {{ favoriteMarkets.includes(m.id) ? '★' : '☆' }}
+                </button>
+                <span class="pair-row-name">
+                  <strong>{{ m.base }}</strong><span class="pair-row-quote"> / {{ m.quote }}</span>
+                </span>
+                <span class="pair-row-tag">{{ m.tag }}</span>
+              </div>
+              <div v-if="filteredMarkets.length === 0" class="pair-list-empty">
+                No matching markets
+              </div>
+            </div>
+          </div>
         </div>
 
         <div class="stat-item main-price mobile-hide">
@@ -1603,7 +1647,88 @@ async function executeSiriusBridgeTransfer(
 }
 
 // Active Market Pair Selection (XPX/USDT, XPX/BNB, and 2-Hop Atomic BNB/USDT)
-const selectedPair = ref<'XPX/USDT' | 'XPX/BNB' | 'BNB/USDT'>('XPX/USDT');
+type MarketPairId = 'XPX/USDT' | 'XPX/BNB' | 'BNB/USDT';
+const AVAILABLE_MARKETS: Array<{ id: MarketPairId; base: string; quote: string; tag: string }> = [
+  { id: 'XPX/USDT', base: 'XPX', quote: 'USDT', tag: 'L1' },
+  { id: 'XPX/BNB', base: 'XPX', quote: 'BNB', tag: 'L1' },
+  { id: 'BNB/USDT', base: 'BNB', quote: 'USDT', tag: '2-Hop' },
+];
+const MARKET_QUOTE_FILTERS = ['All', 'USDT', 'BNB'] as const;
+const FAV_MARKETS_STORAGE_KEY = 'sirius_dex_fav_markets';
+
+const selectedPair = ref<MarketPairId>('XPX/USDT');
+const marketDropdownOpen = ref<boolean>(false);
+const marketSearchQuery = ref<string>('');
+const marketQuoteFilter = ref<(typeof MARKET_QUOTE_FILTERS)[number]>('All');
+const marketSelectorRef = ref<HTMLElement | null>(null);
+const favoriteMarkets = ref<string[]>(
+  (() => {
+    try {
+      const raw = typeof localStorage !== 'undefined' ? localStorage.getItem(FAV_MARKETS_STORAGE_KEY) : null;
+      const parsed = raw ? JSON.parse(raw) : [];
+      return Array.isArray(parsed) ? parsed.filter((x) => typeof x === 'string') : [];
+    } catch (_) {
+      return [];
+    }
+  })()
+);
+
+const filteredMarkets = computed(() => {
+  const q = marketSearchQuery.value.trim().toLowerCase();
+  const qf = marketQuoteFilter.value;
+  return AVAILABLE_MARKETS.filter((m) => {
+    if (qf !== 'All' && m.quote !== qf) return false;
+    if (!q) return true;
+    return m.id.toLowerCase().includes(q) || m.base.toLowerCase().includes(q) || m.quote.toLowerCase().includes(q);
+  }).sort((a, b) => {
+    const fa = favoriteMarkets.value.includes(a.id) ? 0 : 1;
+    const fb = favoriteMarkets.value.includes(b.id) ? 0 : 1;
+    return fa - fb;
+  });
+});
+
+function toggleMarketDropdown() {
+  marketDropdownOpen.value = !marketDropdownOpen.value;
+  if (!marketDropdownOpen.value) {
+    marketSearchQuery.value = '';
+  }
+}
+
+function selectMarketFromDropdown(pairId: MarketPairId) {
+  marketDropdownOpen.value = false;
+  marketSearchQuery.value = '';
+  switchPair(pairId);
+}
+
+function toggleFavoriteMarket(pairId: string) {
+  const idx = favoriteMarkets.value.indexOf(pairId);
+  if (idx >= 0) {
+    favoriteMarkets.value.splice(idx, 1);
+  } else {
+    favoriteMarkets.value.push(pairId);
+  }
+  try {
+    if (typeof localStorage !== 'undefined') {
+      localStorage.setItem(FAV_MARKETS_STORAGE_KEY, JSON.stringify(favoriteMarkets.value));
+    }
+  } catch (_) {}
+}
+
+function handleMarketDropdownOutsideClick(evt: MouseEvent) {
+  if (!marketDropdownOpen.value) return;
+  const el = marketSelectorRef.value;
+  if (el && evt.target instanceof Node && !el.contains(evt.target)) {
+    marketDropdownOpen.value = false;
+    marketSearchQuery.value = '';
+  }
+}
+
+function handleMarketDropdownKeydown(evt: KeyboardEvent) {
+  if (evt.key === 'Escape' && marketDropdownOpen.value) {
+    marketDropdownOpen.value = false;
+    marketSearchQuery.value = '';
+  }
+}
 const isBnbPair = computed(() => selectedPair.value === 'XPX/BNB');
 const isTwoHopPair = computed(() => selectedPair.value === 'BNB/USDT');
 const quoteSymbol = computed(() => isBnbPair.value ? 'BNB' : 'USDT');
@@ -4220,6 +4345,8 @@ onMounted(async () => {
   checkMobile();
   if (typeof window !== 'undefined') {
     window.addEventListener('resize', checkMobile);
+    document.addEventListener('click', handleMarketDropdownOutsideClick);
+    document.addEventListener('keydown', handleMarketDropdownKeydown);
   }
 
   // Handle deep-link query params
@@ -4251,6 +4378,10 @@ onMounted(async () => {
 });
 
 onUnmounted(() => {
+  if (typeof document !== 'undefined') {
+    document.removeEventListener('click', handleMarketDropdownOutsideClick);
+    document.removeEventListener('keydown', handleMarketDropdownKeydown);
+  }
   stopPendingTxTimers();
   disconnectClobWs();
   clearChartOrderLines();
@@ -4357,13 +4488,167 @@ onUnmounted(() => {
 
 
 .pair-selector {
+  position: relative;
   display: flex;
   align-items: center;
+}
+
+.pair-dropdown-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
   background: #0d1512;
-  padding: 3px;
+  border: 1px solid #1e332b;
+  color: #f8fafc;
+  padding: 6px 12px;
   border-radius: 8px;
-  gap: 3px;
-  border: 1px solid #16241f;
+  font-size: 13px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  cursor: pointer;
+  transition: border-color 0.15s ease, background 0.15s ease;
+  white-space: nowrap;
+}
+
+.pair-dropdown-trigger:hover,
+.pair-dropdown-trigger.open {
+  border-color: #10b981;
+  background: #111d18;
+}
+
+.pair-chevron {
+  width: 16px;
+  height: 16px;
+  color: #94a3b8;
+  transition: transform 0.15s ease;
+}
+
+.pair-chevron.rotated {
+  transform: rotate(180deg);
+  color: #10b981;
+}
+
+.pair-dropdown-menu {
+  position: absolute;
+  top: calc(100% + 6px);
+  left: 0;
+  width: 260px;
+  background: #0b120f;
+  border: 1px solid #1e332b;
+  border-radius: 10px;
+  box-shadow: 0 14px 32px rgba(0, 0, 0, 0.55);
+  z-index: 60;
+  overflow: hidden;
+}
+
+.pair-search-box {
+  padding: 8px;
+  border-bottom: 1px solid #14221c;
+}
+
+.pair-search-input {
+  width: 100%;
+  background: #070c0a;
+  border: 1px solid #1a2d26;
+  border-radius: 6px;
+  padding: 6px 10px;
+  font-size: 12px;
+  color: #f8fafc;
+  outline: none;
+}
+
+.pair-search-input:focus {
+  border-color: #10b981;
+}
+
+.pair-quote-tabs {
+  display: flex;
+  gap: 4px;
+  padding: 6px 8px;
+  border-bottom: 1px solid #14221c;
+}
+
+.pair-quote-tab {
+  background: transparent;
+  border: 1px solid transparent;
+  color: #7b8e87;
+  font-size: 11px;
+  font-weight: 600;
+  padding: 3px 8px;
+  border-radius: 5px;
+  cursor: pointer;
+}
+
+.pair-quote-tab.active {
+  background: rgba(16, 185, 129, 0.14);
+  border-color: rgba(16, 185, 129, 0.4);
+  color: #34d399;
+}
+
+.pair-list {
+  max-height: 240px;
+  overflow-y: auto;
+  padding: 4px;
+}
+
+.pair-list-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: 6px;
+  cursor: pointer;
+  font-size: 12px;
+  color: #e2e8f0;
+  transition: background 0.12s ease;
+}
+
+.pair-list-row:hover {
+  background: rgba(255, 255, 255, 0.05);
+}
+
+.pair-list-row.active {
+  background: rgba(16, 185, 129, 0.12);
+}
+
+.pair-fav-btn {
+  background: transparent;
+  border: none;
+  color: #475569;
+  font-size: 13px;
+  line-height: 1;
+  cursor: pointer;
+  padding: 0 2px;
+}
+
+.pair-fav-btn.starred {
+  color: #f59e0b;
+}
+
+.pair-row-name {
+  flex: 1;
+}
+
+.pair-row-quote {
+  color: #64748b;
+  font-weight: 500;
+}
+
+.pair-row-tag {
+  font-size: 10px;
+  font-weight: 600;
+  color: #64748b;
+  background: #111c17;
+  border: 1px solid #1a2d26;
+  padding: 1px 6px;
+  border-radius: 4px;
+}
+
+.pair-list-empty {
+  text-align: center;
+  padding: 14px 8px;
+  font-size: 12px;
+  color: #64748b;
 }
 
 .pair-tab-btn {
