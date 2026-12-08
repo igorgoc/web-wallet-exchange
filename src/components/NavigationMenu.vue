@@ -13,12 +13,14 @@
       class="fixed inset-y-0 left-0 z-30 w-64 flex flex-col justify-between overflow-y-auto transition duration-300 transform bg-navy-primary rounded-r-xl lg:translate-x-0 lg:static lg:inset-0"
     >
       <div class="w-full">
-        <div class="flex justify-center" @click="isOpen=false">
-          <router-link :to="{ name: 'ViewDashboard' }">
+        <div class="flex justify-center py-6" @click="isOpen=false">
+          <router-link :to="{ name: 'ViewDashboard' }" class="flex items-center gap-2.5 select-none">
             <img
-              src="@/assets/img/sirius-logo-whitetext.svg"
-              class="w-auto h-36 mt-[-40px]"
+              src="@/assets/img/sirius-dex-icon.svg"
+              class="h-8 w-auto"
+              alt="Sirius DEX"
             />
+            <span class="text-white font-bold tracking-wider text-base uppercase">SIRIUS DEX</span>
           </router-link>
         </div>
         <!-- <div class="text-white text-xs ml-6 font-semibold">CREATE NEW</div> -->
@@ -62,7 +64,7 @@
             to="/clob-exchange"
           >
             <font-awesome-icon icon="fa-solid fa-coins" class="text-blue-400" />
-            <span class="mx-4">DEX / Exchange</span>
+            <span class="mx-4">Sirius DEX</span>
           </router-link>
 
           <router-link

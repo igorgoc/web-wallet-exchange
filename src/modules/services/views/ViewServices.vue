@@ -12,7 +12,7 @@
           <router-link :to="{ name: 'ViewServicesClobExchange' }" class='mx-auto '>
             <img src="@/assets/img/navi/icon-exchange.svg"
               class="ml-auto mr-auto mt-4 mb-3 h-18 w-18">
-            <div class='text-center text-xs font-semibold text-blue-400'>Sirius L1 DEX</div>
+            <div class='text-center text-xs font-semibold text-blue-400'>Sirius DEX</div>
           </router-link>
           <router-link :to="{ name: 'ViewHarvesterTxn' }" class='mx-auto '>
             <img src="@/modules/services/submodule/portfolio/img/icon-portfolio.svg"

@@ -6,7 +6,7 @@ export const HomeRoutes: RouteRecordRaw[] = [
     props: true,
     component: () => import('@/modules/home/views/ViewHome.vue'),
     meta: {
-      title: "Welcome to Sirius Web Wallet",
+      title: "Welcome to Sirius DEX",
     }
   },
 ];
