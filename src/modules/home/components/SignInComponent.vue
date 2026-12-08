@@ -156,20 +156,6 @@ const login = async () => {
   WalletStateUtils.updateLoggedIn(wallet);
   NetworkStateUtils.updateLastAccessNetworkName(currentNetwork);
 
-  // Cache session key in sessionStorage ONLY for active session convenience (never in persistent localStorage)
-  if (wallet && wallet.accounts && wallet.accounts.length > 0) {
-    try {
-      const pwd = new Password(walletPassword.value);
-      for (const acc of wallet.accounts) {
-        const priv = WalletUtils.decryptPrivateKey(pwd, acc.encrypted, acc.iv);
-        if (priv && priv.length === 64) {
-          const raw = acc.address.replace(/[- ]/g, '').toUpperCase();
-          sessionStorage.setItem('_clob_testnet_key_' + raw, priv);
-        }
-      }
-    } catch (_) {}
-  }
-
   router.push({ name: "ViewDashboard" });
 };
 </script>

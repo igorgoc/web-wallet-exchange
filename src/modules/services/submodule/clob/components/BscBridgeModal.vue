@@ -113,6 +113,10 @@
               <span>Bridge Deposit Fee</span>
               <span class="text-green">Free (0%)</span>
             </div>
+            <div v-if="activeTokenMeta?.maxTotalDeposit > 0" class="summary-row">
+              <span>Vault Total Deposit Cap (TVL)</span>
+              <span class="mono">{{ activeTokenMeta.maxTotalDeposit }} {{ token }}</span>
+            </div>
             <div class="summary-row">
               <span>BSC Vault Contract</span>
               <span class="mono">{{ shortAddr(bridgeInfo?.bsc?.vaultAddress) || 'Not deployed yet' }}</span>
@@ -310,6 +314,7 @@
 import { ref, computed, watch, onUnmounted } from 'vue';
 import axios from 'axios';
 import { ethers } from 'ethers';
+import { validateSiriusDepositAddress } from '../siriusAddressValidation';
 
 const props = defineProps<{
   visible: boolean;
@@ -438,9 +443,16 @@ async function loadBridgeData() {
   }
 
   if (reqSiriusAddr) {
+    const expectedNetType = bridgeInfo.value?.sirius?.networkType ?? null;
+    const addrCheck = validateSiriusDepositAddress(reqSiriusAddr, expectedNetType);
+    if (!addrCheck.valid || !addrCheck.address) {
+      personalDeposit.value = null;
+      setNotice(addrCheck.error || 'Invalid Sirius deposit address checksum.', 'error');
+      return;
+    }
     try {
       const depRes = await axios.get(`${reqApiBase}/api/bridge/deposit-address`, {
-        params: { siriusAddress: reqSiriusAddr },
+        params: { siriusAddress: addrCheck.address },
         timeout: 6000,
       });
       if (!isBridgeModalAlive || reqSeq !== bridgeLoadSeq || props.siriusAddress !== reqSiriusAddr) return;
@@ -582,6 +594,13 @@ async function depositViaMetaMask() {
   if (depositingMetaMask.value) return;
   if (!bridgeInfo.value?.bsc?.vaultAddress || !props.siriusAddress) return;
   const reqSiriusAddr = props.siriusAddress;
+  const expectedNetType = bridgeInfo.value?.sirius?.networkType ?? null;
+  const addrCheck = validateSiriusDepositAddress(reqSiriusAddr, expectedNetType);
+  if (!addrCheck.valid || !addrCheck.address) {
+    setNotice(addrCheck.error || 'Invalid Sirius deposit address checksum — deposit refused.', 'error');
+    return;
+  }
+  const validatedSiriusAddr = addrCheck.address;
   const reqToken = token.value;
   depositingMetaMask.value = true;
   setNotice('');
@@ -597,7 +616,7 @@ async function depositViaMetaMask() {
 
     let tx: any;
     if (reqToken === 'BNB') {
-      tx = await vault.depositBNB(reqSiriusAddr, { value: amountWei });
+      tx = await vault.depositBNB(validatedSiriusAddr, { value: amountWei });
     } else {
       const usdtAddr = activeTokenMeta.value?.bscTokenAddress;
       if (!usdtAddr) throw new Error('USDT contract address unavailable');
@@ -611,7 +630,7 @@ async function depositViaMetaMask() {
       const appRec = await appTx.wait();
       if (!appRec || appRec.status !== 1) throw new Error('USDT approval transaction failed on BSC');
       setNotice('Step 2/2: Confirm USDT deposit in MetaMask...', 'info');
-      tx = await vault.depositToken(usdtAddr, amountWei, reqSiriusAddr);
+      tx = await vault.depositToken(usdtAddr, amountWei, validatedSiriusAddr);
     }
 
     setNotice(`Sent on BSC (${shortAddr(tx.hash)}). Waiting for receipt...`, 'info');

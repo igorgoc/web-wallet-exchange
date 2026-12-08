@@ -1167,9 +1167,42 @@ const activeNodeName = computed(() => {
   return AppState.networkType === 184 ? "mainnet-validator-zaginagaldica" : "testnet2-validator";
 });
 
+const CSP_ALLOWED_CONNECT_ORIGINS = new Set<string>([
+  "https://sirius-server.tail4843ae.ts.net",
+  "https://betelgeuse.xpxsirius.io",
+  "https://betelgeuse.xpxsirius.io:3000",
+  "https://arcturus.xpxsirius.io",
+  "https://arcturus.xpxsirius.io:3000",
+  "https://aldebaran.xpxsirius.io",
+  "https://aldebaran.xpxsirius.io:3000",
+  "https://api-1.testnet2.xpxsirius.io",
+  "https://api-1.testnet2.xpxsirius.io:3000",
+  "https://api-2.testnet2.xpxsirius.io",
+  "https://api-2.testnet2.xpxsirius.io:3000",
+  "https://bctestnet3.brimstone.xpxsirius.io",
+  "https://bctestnet3.brimstone.xpxsirius.io:3000",
+]);
+
+const CUSTOM_VALIDATOR_UNAVAILABLE_MSG =
+  "Custom validators are not available on this deployment.";
+
+const isEndpointAllowedByCsp = (rawUrl: string): boolean => {
+  const trimmed = String(rawUrl || "").trim();
+  if (!trimmed || trimmed === "onchain") return false;
+  try {
+    const parsed = new URL(trimmed);
+    if (typeof window !== "undefined" && window.location && parsed.origin === window.location.origin) {
+      return true;
+    }
+    return CSP_ALLOWED_CONNECT_ORIGINS.has(parsed.origin);
+  } catch {
+    return false;
+  }
+};
+
 const checkNodeHotloadStatus = async () => {
-  // Query validator node if endpoint is accessible
-  if (!targetNodeUrl.value) return;
+  // Query validator node only if endpoint is allowed by strict CSP connect-src
+  if (!targetNodeUrl.value || !isEndpointAllowedByCsp(targetNodeUrl.value)) return;
   try {
     const res = await fetch(`${targetNodeUrl.value}/api/harvesting/delegated/list`);
     if (res.ok) {
@@ -1199,7 +1232,7 @@ const deactivateAndUnlink = async () => {
   isDeactivating.value = true;
   try {
     const safeName = selectedAddress.value || linkedRemotePubKey.value;
-    if (safeName && targetNodeUrl.value) {
+    if (safeName && targetNodeUrl.value && isEndpointAllowedByCsp(targetNodeUrl.value)) {
       try {
         await fetch(`${targetNodeUrl.value}/api/harvesting/delegated/remove`, {
           method: "POST",
@@ -1254,13 +1287,44 @@ const refreshValidators = async () => {
 };
 
 const probeCustomNode = async () => {
-  if (!customNodeUrl.value.trim()) return;
+  const raw = customNodeUrl.value.trim();
+  if (!raw) return;
+  if (/^[0-9a-fA-F]{64}$/.test(raw)) {
+    customProbeResult.value = {
+      id: "custom",
+      name: "Custom Node (On-Chain Key)",
+      endpoint: "onchain",
+      nodePublicKey: raw.toUpperCase(),
+      online: true,
+      pingMs: 0,
+      activeSlots: 0,
+      maxSlots: 0,
+      features: ["onchain_delegated_listener"],
+      eligible: true,
+    };
+    return;
+  }
+  if (!isEndpointAllowedByCsp(raw)) {
+    customProbeResult.value = {
+      id: "custom",
+      name: "Custom Node",
+      endpoint: raw,
+      online: false,
+      pingMs: 0,
+      activeSlots: 0,
+      maxSlots: 0,
+      features: [],
+      eligible: false,
+      statusReason: CUSTOM_VALIDATOR_UNAVAILABLE_MSG,
+    };
+    return;
+  }
   isProbingCustom.value = true;
   try {
     const res = await ValidatorDiscoveryService.probeValidatorHealth({
       id: "custom",
       name: "Custom Node",
-      endpoint: customNodeUrl.value.trim(),
+      endpoint: raw,
     });
     customProbeResult.value = res;
   } catch (err) {
@@ -1748,6 +1812,12 @@ const submitKeyToNode = async () => {
     }
 
     openPasswordModal("unlockAndBroadcastOnChain");
+    return;
+  }
+
+  if (!isEndpointAllowedByCsp(targetNodeUrl.value)) {
+    nodeSuccess.value = false;
+    nodeMessage.value = CUSTOM_VALIDATOR_UNAVAILABLE_MSG;
     return;
   }
 
