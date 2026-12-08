@@ -712,8 +712,12 @@ async function submitSiriusWithdraw() {
       bscRecipient: recipient,
     };
     const { txHash } = await props.signAndSendSiriusTransfer(instrRes.data.siriusTransfer, expectedConstraints);
+    const withdrawnNetFloat = instrRes.data.quote.netFloat;
+    const withdrawnToken = token.value;
+    withdrawAmount.value = '';
+    withdrawQuote.value = null;
     setNotice(
-      `Withdrawal sent on Sirius (${shortAddr(txHash)}). Once confirmed (~30–60s), ${instrRes.data.quote.netFloat} ${token.value} will be released to your BSC address.`,
+      `Withdrawal sent on Sirius (${shortAddr(txHash)}). Once confirmed (~30–60s), ${withdrawnNetFloat} ${withdrawnToken} will be released to your BSC address.`,
       'success'
     );
     emit('transfer-submitted');
@@ -728,6 +732,15 @@ async function submitSiriusWithdraw() {
       try {
         const vRes = await axios.post(`${props.apiBase}/api/bridge/withdraw/verify`, { siriusTxHash: txHash });
         if (!isBridgeModalAlive || pollSeq !== withdrawPollSeq) return;
+        if (vRes.data?.status === 'COMPLETED') {
+          latestWithdrawProof.value = null;
+          setNotice(
+            `Withdrawal complete! ${withdrawnNetFloat} ${withdrawnToken} was sent to your BSC address.`,
+            'success'
+          );
+          fetchTransfers();
+          return;
+        }
         if (vRes.data?.proof?.ok) {
           latestWithdrawProof.value = vRes.data;
           fetchTransfers();
