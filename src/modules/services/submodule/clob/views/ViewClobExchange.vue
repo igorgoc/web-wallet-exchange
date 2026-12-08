@@ -3860,24 +3860,8 @@ function clearChartOrderLines() {
 }
 
 function syncChartOrderLines() {
-  if (!candleSeries) return;
+  // Keep the candlestick chart clean without BUY/SELL open-order overlay lines
   clearChartOrderLines();
-  for (const ord of myOpenOrders.value.slice(0, 10)) {
-    const p = Number(ord.price);
-    if (!Number.isFinite(p) || p <= 0) continue;
-    const isBuy = String(ord.side || '').toLowerCase() === 'buy';
-    try {
-      const line = candleSeries.createPriceLine({
-        price: p,
-        color: isBuy ? '#10b981' : '#ef4444',
-        lineWidth: 1,
-        lineStyle: 2, // Dashed
-        axisLabelVisible: true,
-        title: `${isBuy ? 'BUY' : 'SELL'} ${formatBaseQty(Number(ord.amount || 0))} ${baseSymbol.value}`,
-      });
-      chartOrderLines.push(line);
-    } catch (_) {}
-  }
 }
 
 watch(myOpenOrders, () => {
