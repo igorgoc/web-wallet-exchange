@@ -4494,7 +4494,7 @@ onUnmounted(() => {
 
 .header-brand-badge {
   position: absolute;
-  left: 50%;
+  left: calc(50% + 76px);
   top: 50%;
   transform: translate(-50%, -50%);
   display: inline-flex;
