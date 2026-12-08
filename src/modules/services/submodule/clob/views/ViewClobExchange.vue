@@ -4493,32 +4493,37 @@ onUnmounted(() => {
 }
 
 .header-brand-badge {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -50%);
   display: inline-flex;
   align-items: center;
-  gap: 8px;
-  padding: 5px 14px;
+  gap: 10px;
+  padding: 6px 18px;
   border-radius: 999px;
   background: #0d1512;
-  border: 1px solid #1a2d26;
-  flex-shrink: 0;
+  border: 1px solid #1e332b;
+  pointer-events: none;
   user-select: none;
+  z-index: 2;
 }
 
 .header-brand-icon {
-  height: 18px;
+  height: 26px;
   width: auto;
   display: block;
 }
 
 .header-brand-text {
-  font-size: 12px;
+  font-size: 16px;
   font-weight: 800;
-  letter-spacing: 0.1em;
+  letter-spacing: 0.12em;
   color: #f8fafc;
   white-space: nowrap;
 }
 
-@media (max-width: 1280px) {
+@media (max-width: 1400px) {
   .header-brand-badge {
     display: none;
   }
