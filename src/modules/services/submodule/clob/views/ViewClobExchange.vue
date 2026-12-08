@@ -122,6 +122,12 @@
         </div>
       </div>
 
+      <!-- Center Brand Badge (Desktop) -->
+      <div class="header-brand-badge mobile-hide">
+        <img src="@/assets/img/sirius-dex-icon.svg" class="header-brand-icon" alt="Sirius DEX" />
+        <span class="header-brand-text">SIRIUS DEX</span>
+      </div>
+
       <div class="header-right">
         <!-- Active Wallet Balances (Desktop) -->
         <div class="wallet-balance-area font-mono mobile-hide" v-if="activeAccount">
@@ -4484,6 +4490,38 @@ onUnmounted(() => {
   flex-wrap: nowrap;
   gap: 16px;
   flex-shrink: 0;
+}
+
+.header-brand-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 14px;
+  border-radius: 999px;
+  background: #0d1512;
+  border: 1px solid #1a2d26;
+  flex-shrink: 0;
+  user-select: none;
+}
+
+.header-brand-icon {
+  height: 18px;
+  width: auto;
+  display: block;
+}
+
+.header-brand-text {
+  font-size: 12px;
+  font-weight: 800;
+  letter-spacing: 0.1em;
+  color: #f8fafc;
+  white-space: nowrap;
+}
+
+@media (max-width: 1280px) {
+  .header-brand-badge {
+    display: none;
+  }
 }
 
 
