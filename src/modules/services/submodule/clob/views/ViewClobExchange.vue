@@ -989,49 +989,6 @@
           </button>
         </div>
 
-        <!-- Mini Live Order Book Strip Below Ticket (Top 3 Asks, Mid, Top 3 Bids) -->
-        <div class="mobile-mini-book-card mt-3">
-          <div class="flex justify-between items-center px-3 py-2 border-b border-[#14221c]">
-            <span class="text-xs font-bold text-slate-300">Order Book</span>
-            <button type="button" class="text-xs text-emerald-400 hover:underline font-semibold" @click="mobileTradeTab = 'book'">
-              Full Book ({{ asks.length + bids.length }}) →
-            </button>
-          </div>
-          <div class="p-2">
-            <!-- Asks -->
-            <div class="flex flex-col gap-1">
-              <div 
-                v-for="ask in mobileDisplayedAsks.slice(0, 3)" 
-                :key="ask.orderId" 
-                class="flex justify-between items-center px-2 py-1 rounded cursor-pointer bg-slate-900/40 hover:bg-rose-950/30"
-                @click="setOrderPrice(ask.price)"
-              >
-                <span class="font-mono text-rose-400 text-xs font-bold">{{ formatCleanPrice(ask.price) }}</span>
-                <span class="font-mono text-slate-400 text-xs">{{ formatBaseQty(ask.amount) }} {{ baseSymbol }}</span>
-              </div>
-            </div>
-            <!-- Mid Price -->
-            <div class="flex justify-between items-center px-2 py-1 my-1 bg-slate-800/40 rounded border border-slate-700/40">
-              <span class="font-mono text-xs font-bold" :class="lastTradeSide === 'buy' ? 'text-emerald-400' : 'text-rose-400'">
-                {{ formatCleanPrice(orderBookMidPrice) }} {{ quoteSymbol }}
-              </span>
-              <span class="text-[10px] text-slate-400 font-mono">Spread: {{ spreadPct }}%</span>
-            </div>
-            <!-- Bids -->
-            <div class="flex flex-col gap-1">
-              <div 
-                v-for="bid in mobileDisplayedBids.slice(0, 3)" 
-                :key="bid.orderId" 
-                class="flex justify-between items-center px-2 py-1 rounded cursor-pointer bg-slate-900/40 hover:bg-emerald-950/30"
-                @click="setOrderPrice(bid.price)"
-              >
-                <span class="font-mono text-emerald-400 text-xs font-bold">{{ formatCleanPrice(bid.price) }}</span>
-                <span class="font-mono text-slate-400 text-xs">{{ formatBaseQty(bid.amount) }} {{ baseSymbol }}</span>
-              </div>
-            </div>
-          </div>
-        </div>
-
         <!-- Collapsible Open Orders Drawer at bottom of Trade Tab -->
         <div class="mobile-open-orders-card mt-3">
           <div class="flex justify-between items-center px-3 py-2 border-b border-[#14221c]">
