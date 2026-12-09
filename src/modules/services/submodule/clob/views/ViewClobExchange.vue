@@ -607,8 +607,12 @@
           <!-- Price Input (Visible for Limit, Instant Best Fill for Market) -->
           <div class="form-group" v-if="orderType === 'Limit'">
             <div class="flex justify-between items-center mb-1 form-label-row">
-              <label class="text-xs text-slate-300">Price</label>
-              <button type="button" class="mid-btn-pill" @click="useMidPrice">Mid</button>
+              <label class="text-xs text-slate-300">
+                {{ isTwoHopPair ? (orderSide === 'buy' ? 'Max Price (Instant)' : 'Min Price (Instant)') : 'Price' }}
+              </label>
+              <button type="button" class="mid-btn-pill" @click="useMidPrice">
+                {{ isTwoHopPair ? (orderSide === 'buy' ? 'Best Ask' : 'Best Bid') : 'Mid' }}
+              </button>
             </div>
             <div class="input-box">
               <input 
@@ -895,7 +899,9 @@
           <!-- Price Input -->
           <div class="form-group mb-2" v-if="orderType === 'Limit'">
             <div class="flex justify-between items-center mb-1 text-xs">
-              <label class="text-slate-300 font-medium">Price ({{ quoteSymbol }})</label>
+              <label class="text-slate-300 font-medium">
+                {{ isTwoHopPair ? (orderSide === 'buy' ? 'Max Price (Instant)' : 'Min Price (Instant)') : `Price (${quoteSymbol})` }}
+              </label>
               <div class="flex items-center gap-1.5">
                 <button 
                   type="button" 
@@ -2992,17 +2998,35 @@ function useMidPrice() {
     : (isBnbPair.value ? (pancakeOracle.value?.priceBnb || currentPrice.value || 0.00000014) : (pancakeOracle.value?.priceUsdt || currentPrice.value || 0.000076));
   const hasBid = bids.value.length > 0 && Number(bids.value[0].price) > 0;
   const hasAsk = asks.value.length > 0 && Number(asks.value[0].price) > 0;
-  const mid = hasBid && hasAsk
-    ? (Number(bids.value[0].price) + Number(asks.value[0].price)) / 2
-    : hasBid
-      ? Number(bids.value[0].price)
-      : hasAsk
-        ? Number(asks.value[0].price)
-        : spot;
-  if (Number.isFinite(mid) && mid > 0) {
-    orderPrice.value = parseFloat(mid.toFixed(priceDecimals.value));
+  let target: number;
+  if (isTwoHopPair.value) {
+    // 2-hop BNB/USDT Limit is an instant price-capped swap (IOC), not a resting book order:
+    // pre-fill Best Ask for Buy (Max Price) and Best Bid for Sell (Min Price) so it executes cleanly.
+    if (orderSide.value === 'buy') {
+      target = hasAsk ? Number(asks.value[0].price) : (hasBid ? Number(bids.value[0].price) : spot);
+    } else {
+      target = hasBid ? Number(bids.value[0].price) : (hasAsk ? Number(asks.value[0].price) : spot);
+    }
+  } else {
+    target = hasBid && hasAsk
+      ? (Number(bids.value[0].price) + Number(asks.value[0].price)) / 2
+      : hasBid
+        ? Number(bids.value[0].price)
+        : hasAsk
+          ? Number(asks.value[0].price)
+          : spot;
+  }
+  if (Number.isFinite(target) && target > 0) {
+    orderPrice.value = parseFloat(target.toFixed(priceDecimals.value));
   }
 }
+
+watch(orderSide, () => {
+  if (isTwoHopPair.value && orderType.value === 'Limit') {
+    userEditedLimitPrice = false;
+    useMidPrice();
+  }
+});
 
 function setAmountPct(pct: number) {
   const effectivePrice = effectiveOrderPrice.value || (isTwoHopPair.value ? (bftOracle.value?.markPrice || 575.0) : (isBnbPair.value ? (pancakeOracle.value?.priceBnb || 0.00000014) : (pancakeOracle.value?.priceUsdt || 0.000076)));
