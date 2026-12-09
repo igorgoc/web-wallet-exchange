@@ -1634,10 +1634,21 @@ async function executeSiriusBridgeTransfer(
     bscRecipient?: string;
   }
 ): Promise<{ txHash: string }> {
-  const signer = getSignerAccount();
+  let signer = getSignerAccount();
   if (!signer) {
-    showPasswordModal.value = true;
-    throw new Error('Unlock your wallet session first to sign the bridge withdrawal.');
+    const unlocked = await new Promise<boolean>((resolve) => {
+      if (pendingUnlockResolve) pendingUnlockResolve(false);
+      pendingUnlockResolve = resolve;
+      passwordError.value = '';
+      showPasswordModal.value = true;
+    });
+    if (!unlocked) {
+      throw new Error('Wallet unlock cancelled.');
+    }
+    signer = getSignerAccount();
+    if (!signer) {
+      throw new Error('Wallet unlock failed — please try again.');
+    }
   }
   const signed = signBridgeWithdrawTransfer(signer, instruction, expected);
   const txHash = String(signed.hash || '').toUpperCase();
@@ -3037,6 +3048,7 @@ const passwordError = ref<string>('');
 const showPasswordModal = ref<boolean>(false);
 const pendingAction = ref<string | null>(null);
 const pendingOrderId = ref<number | string | null>(null);
+let pendingUnlockResolve: ((unlocked: boolean) => void) | null = null;
 
 // 20-minute Inactivity Session Timeout (1,200,000 ms) across all networks — kept strictly in memory (never in sessionStorage/localStorage)
 const PASSWORD_EXPIRY_MS = DEFAULT_TRADING_SESSION_TIMEOUT_MS;
@@ -3056,6 +3068,11 @@ function closePasswordModal() {
   passwordError.value = '';
   pendingAction.value = null;
   pendingOrderId.value = null;
+  if (pendingUnlockResolve) {
+    const resolve = pendingUnlockResolve;
+    pendingUnlockResolve = null;
+    resolve(false);
+  }
 }
 
 function lockTradingSession() {
@@ -3145,6 +3162,13 @@ function unlockTradingSession() {
     passwordError.value = '';
     showPasswordModal.value = false;
     showToast('Unlocked', 'Unlocked for 20 minutes of inactivity.', 'success', 3500);
+
+    if (pendingUnlockResolve) {
+      const resolve = pendingUnlockResolve;
+      pendingUnlockResolve = null;
+      resolve(true);
+      return;
+    }
 
     if (pendingAction.value === 'order') {
       pendingAction.value = null;
