@@ -2839,7 +2839,8 @@ function formatTxCountdown(tx: PendingL1Tx): string {
   if (sec > 0 && !tx.overtime) {
     return `${prefix} · ~${sec}s`;
   }
-  return `${prefix}…`;
+  const elapsedSec = Math.max(1, Math.floor((countdownNowMs.value - (tx.createdAtMs || countdownNowMs.value)) / 1000));
+  return `${prefix} · ${elapsedSec}s`;
 }
 
 function formatTxTooltip(tx: PendingL1Tx): string {
