@@ -311,9 +311,16 @@
                       <span
                         v-else
                         class="l1-status-pill pill-confirmed"
-                        :title="order.status || 'Open order'"
+                        :title="order.blocksRemaining ? `Expires in ${formatOfferExpiry(order.blocksRemaining)} (${order.blocksRemaining.toLocaleString()} blocks)` : (order.status || 'Open order')"
                       >
                         <span>Open</span>
+                        <span
+                          v-if="order.blocksRemaining && order.blocksRemaining > 0"
+                          class="ml-1 opacity-80 font-mono text-[10px]"
+                          :class="order.blocksRemaining < 5760 ? 'text-amber-300' : ''"
+                        >
+                          · {{ formatOfferExpiry(order.blocksRemaining) }}
+                        </span>
                       </span>
                     </td>
                     <td class="text-right">
@@ -332,6 +339,16 @@
                         <span class="text-[11px] text-amber-300/80 font-mono">Cancelling…</span>
                       </template>
                       <template v-else>
+                        <button
+                          v-if="order.blocksRemaining && order.blocksRemaining > 0"
+                          type="button"
+                          class="cancel-btn mr-1.5"
+                          style="border-color: rgba(56, 189, 248, 0.4); color: #7dd3fc;"
+                          @click="renewL1Order(order)"
+                          title="Renew offer for a fresh 10 days at the same price & amount"
+                        >
+                          Renew
+                        </button>
                         <button
                           type="button"
                           class="cancel-btn mr-1.5"
@@ -1584,6 +1601,7 @@ interface OpenOrder {
   pendingTx?: PendingL1Tx | null;
   cancelTx?: PendingL1Tx | null;
   confirmedHeight?: number | null;
+  blocksRemaining?: number;
 }
 
 interface ToastNotification {
@@ -3533,6 +3551,31 @@ async function submitOrder() {
   isSubmitting.value = false;
 }
 
+function formatOfferExpiry(blocksRemaining?: number): string {
+  const blocks = Number(blocksRemaining || 0);
+  if (!Number.isFinite(blocks) || blocks <= 0) return '';
+  const totalSec = Math.max(0, Math.round(blocks * 15));
+  const days = Math.floor(totalSec / 86400);
+  const hours = Math.floor((totalSec % 86400) / 3600);
+  const mins = Math.floor((totalSec % 3600) / 60);
+  if (days > 0) return `${days}d ${hours}h left`;
+  if (hours > 0) return `${hours}h ${mins}m left`;
+  if (mins > 0) return `${mins}m left`;
+  return '<1m left';
+}
+
+function renewL1Order(order: any) {
+  if (!order) return;
+  orderSide.value = String(order.side || '').toLowerCase() === 'sell' ? 'sell' : 'buy';
+  orderType.value = 'Limit';
+  userEditedLimitPrice = true;
+  orderPrice.value = Number(order.price) || orderPrice.value;
+  orderAmount.value = isTwoHopPair.value
+    ? (Number(order.amount) || orderAmount.value)
+    : Math.max(1, Math.round(Number(order.amount) || Number(orderAmount.value) || 1));
+  submitOrder();
+}
+
 function prefillEditL1Order(order: any) {
   if (!order) return;
   orderSide.value = String(order.side || '').toLowerCase() === 'sell' ? 'sell' : 'buy';
@@ -4343,6 +4386,7 @@ async function syncFromNode() {
             amount: Number(o.remainingXpxFloat),
             filled: `${o.filledPct || 0}%`,
             status: 'Open',
+            blocksRemaining: Number(o.blocksRemaining || 0),
           }));
         }
       }
