@@ -860,14 +860,17 @@ async function submitSiriusWithdraw() {
             const vRes = await axios.post(`${props.apiBase}/api/bridge/withdraw/verify`, { siriusTxHash: txHash });
             if (!isBridgeModalAlive || pollSeq !== withdrawPollSeq) return;
             const vd = vRes.data || {};
+            const tr = vd.transfer || vd;
+            const trStatus = String(tr.status || vd.status || '').toUpperCase();
+            const trBscHash = tr.dest_tx_hash || tr.bscTxHash || vd.bscTxHash || vd.destTxHash || null;
             if (withdrawTracker.value) {
-              if (vd.status === 'BURNED' || vd.status === 'SIGNED' || vd.status === 'RELAYED' || vd.status === 'COMPLETED' || vd.proof?.ok) {
+              if (trStatus === 'BURNED' || trStatus === 'SIGNED' || trStatus === 'RELAYED' || trStatus === 'COMPLETED' || vd.proof?.ok) {
                 withdrawTracker.value.siriusConfirmed = true;
               }
-              if (vd.bscTxHash || vd.destTxHash) {
-                withdrawTracker.value.bscTxHash = vd.bscTxHash || vd.destTxHash;
+              if (trBscHash) {
+                withdrawTracker.value.bscTxHash = trBscHash;
               }
-              if (vd.status === 'COMPLETED') {
+              if (trStatus === 'COMPLETED') {
                 withdrawTracker.value.siriusConfirmed = true;
                 withdrawTracker.value.bscConfirmed = true;
                 withdrawTracker.value.error = null;
@@ -885,8 +888,9 @@ async function submitSiriusWithdraw() {
 
         // 3. Also check /api/bridge/transfers so background relayer completion is picked up immediately
         try {
+          const cleanSiriusAddr = String(props.siriusAddress || '').replace(/[- ]/g, '').toUpperCase();
           const tRes = await axios.get(`${props.apiBase}/api/bridge/transfers`, {
-            params: { siriusAddress: props.siriusAddress },
+            params: cleanSiriusAddr ? { siriusAddress: cleanSiriusAddr } : {},
             timeout: 6000,
           });
           if (!isBridgeModalAlive || pollSeq !== withdrawPollSeq) return;
