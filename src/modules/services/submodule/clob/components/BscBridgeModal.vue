@@ -911,7 +911,7 @@ async function submitSiriusWithdraw() {
           });
           if (!isBridgeModalAlive || pollSeq !== withdrawPollSeq) return;
           const rows = Array.isArray(tRes.data?.transfers) ? tRes.data.transfers : [];
-          recentTransfers.value = rows;
+          transfers.value = rows;
           const match = rows.find(
             (r: any) =>
               String(r.transfer_id || '').toUpperCase() === targetTransferId ||
