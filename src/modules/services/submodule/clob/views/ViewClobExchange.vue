@@ -3573,7 +3573,8 @@ function renewL1Order(order: any) {
   orderAmount.value = isTwoHopPair.value
     ? (Number(order.amount) || orderAmount.value)
     : Math.max(1, Math.round(Number(order.amount) || Number(orderAmount.value) || 1));
-  submitOrder();
+  // Route through handleTradeButtonClick so balance & Fat-Finger Guard checks are never bypassed
+  handleTradeButtonClick();
 }
 
 function prefillEditL1Order(order: any) {
