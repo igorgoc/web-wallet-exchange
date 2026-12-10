@@ -180,24 +180,24 @@
           />
         </div>
 
-        <!-- Always-visible Fee Breakdown (updates live as user types) -->
+        <!-- Always-visible Fee Breakdown (updates live as user types; preserves real submitted amounts while tracking) -->
         <div class="summary-grid">
           <div class="summary-row">
             <span>You send on Sirius</span>
-            <span class="mono">{{ withdrawQuote?.ok ? `${withdrawQuote.grossFloat} ${token}` : `0 ${token}` }}</span>
+            <span class="mono">{{ displayWithdrawSummary ? `${displayWithdrawSummary.grossFloat} ${displayWithdrawSummary.token}` : `0 ${token}` }}</span>
           </div>
           <div class="summary-row">
             <span>
-              Bridge fee ({{ withdrawQuote?.ok ? (Number(withdrawQuote.feeBps ?? 0) / 100).toFixed(2) : (Number(activeTokenMeta?.feeBps ?? 15) / 100).toFixed(2) }}%, min {{ withdrawQuote?.ok ? Number(withdrawQuote.minFeeFloat ?? 0) : (activeTokenMeta?.minFee ?? (token === 'BNB' ? 0.002 : 1)) }} {{ token }})
+              Bridge fee ({{ displayWithdrawSummary ? (Number(displayWithdrawSummary.feeBps ?? 0) / 100).toFixed(2) : (Number(activeTokenMeta?.feeBps ?? 15) / 100).toFixed(2) }}%, min {{ displayWithdrawSummary ? Number(displayWithdrawSummary.minFeeFloat ?? 0) : (activeTokenMeta?.minFee ?? (token === 'BNB' ? 0.002 : 1)) }} {{ displayWithdrawSummary?.token || token }})
             </span>
-            <span class="mono">{{ withdrawQuote?.ok ? `${Number(withdrawQuote.feeFloat ?? 0)} ${token}` : `0 ${token}` }}</span>
+            <span class="mono">{{ displayWithdrawSummary ? `${Number(displayWithdrawSummary.feeFloat ?? 0)} ${displayWithdrawSummary.token}` : `0 ${token}` }}</span>
           </div>
           <div class="summary-row total">
             <span>You receive on BSC</span>
             <span v-if="withdrawQuote && !withdrawQuote.ok && withdrawQuote.error" class="mono error-text" style="font-size: 11px;">
               {{ withdrawQuote.error }}
             </span>
-            <span v-else class="mono text-green">{{ withdrawQuote?.ok ? `${withdrawQuote.netFloat} ${token}` : `0 ${token}` }}</span>
+            <span v-else class="mono text-green">{{ displayWithdrawSummary ? `${displayWithdrawSummary.netFloat} ${displayWithdrawSummary.token}` : `0 ${token}` }}</span>
           </div>
         </div>
 
@@ -444,12 +444,41 @@ const withdrawTracker = ref<{
   amountText: string;
   token: string;
   recipient: string;
+  grossFloat: number;
+  feeFloat: number;
+  netFloat: number;
+  feeBps: number;
+  minFeeFloat: number;
   startedAtMs: number;
   siriusConfirmed: boolean;
   bscTxHash: string | null;
   bscConfirmed: boolean;
   error: string | null;
 } | null>(null);
+
+const displayWithdrawSummary = computed(() => {
+  if (withdrawQuote.value?.ok) {
+    return {
+      token: withdrawQuote.value.token || token.value,
+      grossFloat: withdrawQuote.value.grossFloat,
+      feeFloat: withdrawQuote.value.feeFloat,
+      netFloat: withdrawQuote.value.netFloat,
+      feeBps: withdrawQuote.value.feeBps,
+      minFeeFloat: withdrawQuote.value.minFeeFloat,
+    };
+  }
+  if (!String(withdrawAmount.value || '').trim() && withdrawTracker.value && withdrawTracker.value.token === token.value) {
+    return {
+      token: withdrawTracker.value.token,
+      grossFloat: withdrawTracker.value.grossFloat,
+      feeFloat: withdrawTracker.value.feeFloat,
+      netFloat: withdrawTracker.value.netFloat,
+      feeBps: withdrawTracker.value.feeBps,
+      minFeeFloat: withdrawTracker.value.minFeeFloat,
+    };
+  }
+  return null;
+});
 const withdrawTrackerNowMs = ref<number>(Date.now());
 let withdrawClockTimer: any = null;
 let quoteTimer: any = null;
@@ -830,7 +859,8 @@ async function submitSiriusWithdraw() {
       bscRecipient: recipient,
     };
     const { txHash } = await props.signAndSendSiriusTransfer(instrRes.data.siriusTransfer, expectedConstraints);
-    const withdrawnNetFloat = instrRes.data.quote.netFloat;
+    const submittedQuote = instrRes.data.quote;
+    const withdrawnNetFloat = submittedQuote.netFloat;
     const withdrawnToken = token.value;
     withdrawAmount.value = '';
     withdrawQuote.value = null;
@@ -841,6 +871,11 @@ async function submitSiriusWithdraw() {
       amountText: String(withdrawnNetFloat),
       token: withdrawnToken,
       recipient,
+      grossFloat: Number(submittedQuote.grossFloat ?? requestedWithdrawFloat),
+      feeFloat: Number(submittedQuote.feeFloat ?? 0),
+      netFloat: Number(submittedQuote.netFloat ?? 0),
+      feeBps: Number(submittedQuote.feeBps ?? activeTokenMeta.value?.feeBps ?? 15),
+      minFeeFloat: Number(submittedQuote.minFeeFloat ?? activeTokenMeta.value?.minFee ?? (withdrawnToken === 'BNB' ? 0.002 : 1)),
       startedAtMs: Date.now(),
       siriusConfirmed: false,
       bscTxHash: null,
