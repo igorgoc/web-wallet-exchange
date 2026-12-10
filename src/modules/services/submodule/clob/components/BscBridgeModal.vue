@@ -226,7 +226,17 @@
                 <div class="wp-title">
                   {{ withdrawTracker.siriusConfirmed ? 'Confirmed on Sirius chain' : `Confirming on Sirius chain… (${withdrawTrackerElapsedSec}s)` }}
                 </div>
-                <div class="wp-sub mono">{{ shortAddr(withdrawTracker.siriusTxHash) }}</div>
+                <div v-if="withdrawTracker.siriusConfirmed" class="wp-sub mono">
+                  <a
+                    :href="`${siriusExplorerTxBase}/${withdrawTracker.siriusTxHash}`"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    class="wp-link"
+                  >
+                    View on Sirius Explorer ({{ shortAddr(withdrawTracker.siriusTxHash) }}) ↗
+                  </a>
+                </div>
+                <div v-else class="wp-sub mono">{{ shortAddr(withdrawTracker.siriusTxHash) }}</div>
               </div>
             </div>
 
@@ -456,6 +466,12 @@ const bscExplorerBase = computed(() => {
   const fromCfg = String(bridgeInfo.value?.bsc?.explorerUrl || '').replace(/\/$/, '');
   if (fromCfg) return fromCfg;
   return Number(bridgeInfo.value?.bsc?.chainId) === 56 ? 'https://bscscan.com' : 'https://testnet.bscscan.com';
+});
+
+const siriusExplorerTxBase = computed(() => {
+  return Number(bridgeInfo.value?.sirius?.networkType) === 184
+    ? 'https://explorer.xpxsirius.io/#/tx'
+    : 'https://proximax-foundry.github.io/web-explorer-vuejs/#/tx';
 });
 
 function stopWithdrawClock() {
