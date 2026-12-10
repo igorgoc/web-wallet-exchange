@@ -180,23 +180,25 @@
           />
         </div>
 
-        <!-- Transparent Fee Breakdown -->
-        <div v-if="withdrawQuote?.ok" class="summary-grid">
+        <!-- Always-visible Fee Breakdown (updates live as user types) -->
+        <div class="summary-grid">
           <div class="summary-row">
             <span>You send on Sirius</span>
-            <span class="mono">{{ withdrawQuote.grossFloat }} {{ token }}</span>
+            <span class="mono">{{ withdrawQuote?.ok ? `${withdrawQuote.grossFloat} ${token}` : `0 ${token}` }}</span>
           </div>
           <div class="summary-row">
-            <span>Bridge fee ({{ (Number(withdrawQuote.feeBps ?? 0) / 100).toFixed(2) }}%, min {{ Number(withdrawQuote.minFeeFloat ?? 0) }} {{ token }})</span>
-            <span class="mono">{{ Number(withdrawQuote.feeFloat ?? 0) }} {{ token }}</span>
+            <span>
+              Bridge fee ({{ withdrawQuote?.ok ? (Number(withdrawQuote.feeBps ?? 0) / 100).toFixed(2) : (Number(activeTokenMeta?.feeBps ?? 15) / 100).toFixed(2) }}%, min {{ withdrawQuote?.ok ? Number(withdrawQuote.minFeeFloat ?? 0) : (activeTokenMeta?.minFee ?? (token === 'BNB' ? 0.002 : 1)) }} {{ token }})
+            </span>
+            <span class="mono">{{ withdrawQuote?.ok ? `${Number(withdrawQuote.feeFloat ?? 0)} ${token}` : `0 ${token}` }}</span>
           </div>
           <div class="summary-row total">
             <span>You receive on BSC</span>
-            <span class="mono text-green">{{ withdrawQuote.netFloat }} {{ token }}</span>
+            <span v-if="withdrawQuote && !withdrawQuote.ok && withdrawQuote.error" class="mono error-text" style="font-size: 11px;">
+              {{ withdrawQuote.error }}
+            </span>
+            <span v-else class="mono text-green">{{ withdrawQuote?.ok ? `${withdrawQuote.netFloat} ${token}` : `0 ${token}` }}</span>
           </div>
-        </div>
-        <div v-else-if="withdrawQuote && withdrawQuote.error" class="muted-note error-text">
-          {{ withdrawQuote.error }}
         </div>
 
         <button
@@ -208,25 +210,28 @@
           {{ submittingWithdraw ? 'Sending...' : `Withdraw ${withdrawAmount || '0'} ${token} to BSC` }}
         </button>
 
-        <!-- Live 3-Step Withdrawal Progress -->
-        <div v-if="withdrawTracker" class="card-box withdraw-progress-box">
+        <!-- Always-visible Live Withdrawal Status (updates in place with zero layout shift) -->
+        <div class="card-box withdraw-progress-box">
           <div class="label-split" style="margin-bottom: 10px;">
             <span class="card-label" style="margin: 0;">
-              Withdrawal Status · {{ withdrawTracker.amountText }} {{ withdrawTracker.token }}
+              {{ withdrawTracker ? `Withdrawal Status · ${withdrawTracker.amountText} ${withdrawTracker.token}` : 'Withdrawal Status' }}
             </span>
             <span class="mono" style="font-size: 11px; color: #94a3b8;">
-              {{ withdrawTracker.bscConfirmed ? 'Done' : `${withdrawTrackerElapsedSec}s` }}
+              <template v-if="withdrawTracker">{{ withdrawTracker.bscConfirmed ? 'Done' : `${withdrawTrackerElapsedSec}s` }}</template>
+              <template v-else>Ready</template>
             </span>
           </div>
 
           <div class="wp-steps">
-            <div class="wp-step" :class="withdrawTracker.siriusConfirmed ? 'done' : 'active'">
-              <span class="wp-dot">{{ withdrawTracker.siriusConfirmed ? '✓' : '' }}</span>
+            <div class="wp-step" :class="withdrawTracker ? (withdrawTracker.siriusConfirmed ? 'done' : 'active') : 'waiting'">
+              <span class="wp-dot">{{ withdrawTracker?.siriusConfirmed ? '✓' : '' }}</span>
               <div class="wp-text">
                 <div class="wp-title">
-                  {{ withdrawTracker.siriusConfirmed ? 'Confirmed on Sirius chain' : `Confirming on Sirius chain… (${withdrawTrackerElapsedSec}s)` }}
+                  <template v-if="!withdrawTracker">Sirius chain · Waiting for withdrawal</template>
+                  <template v-else-if="withdrawTracker.siriusConfirmed">Confirmed on Sirius chain</template>
+                  <template v-else>Confirming on Sirius chain… ({{ withdrawTrackerElapsedSec }}s)</template>
                 </div>
-                <div v-if="withdrawTracker.siriusConfirmed" class="wp-sub mono">
+                <div v-if="withdrawTracker?.siriusConfirmed" class="wp-sub mono">
                   <a
                     :href="`${siriusExplorerTxBase}/${withdrawTracker.siriusTxHash}`"
                     target="_blank"
@@ -236,28 +241,22 @@
                     View on Sirius Explorer ({{ shortAddr(withdrawTracker.siriusTxHash) }}) ↗
                   </a>
                 </div>
-                <div v-else class="wp-sub mono">{{ shortAddr(withdrawTracker.siriusTxHash) }}</div>
+                <div v-else-if="withdrawTracker" class="wp-sub mono">{{ shortAddr(withdrawTracker.siriusTxHash) }}</div>
+                <div v-else class="wp-sub">Enter amount &amp; BSC address above to start</div>
               </div>
             </div>
 
-            <div class="wp-step" :class="withdrawTracker.bscConfirmed ? 'done' : (withdrawTracker.siriusConfirmed ? 'active' : 'waiting')">
-              <span class="wp-dot">{{ withdrawTracker.bscConfirmed ? '✓' : '' }}</span>
+            <div class="wp-step" :class="withdrawTracker ? (withdrawTracker.bscConfirmed ? 'done' : (withdrawTracker.siriusConfirmed ? 'active' : 'waiting')) : 'waiting'">
+              <span class="wp-dot">{{ withdrawTracker?.bscConfirmed ? '✓' : '' }}</span>
               <div class="wp-text">
                 <div class="wp-title">
-                  <template v-if="withdrawTracker.bscConfirmed">
-                    Confirmed on BSC chain
-                  </template>
-                  <template v-else-if="withdrawTracker.bscTxHash">
-                    Confirming on BSC chain…
-                  </template>
-                  <template v-else-if="withdrawTracker.siriusConfirmed">
-                    Sending {{ withdrawTracker.amountText }} {{ withdrawTracker.token }} to BSC…
-                  </template>
-                  <template v-else>
-                    Waiting for Sirius confirmation
-                  </template>
+                  <template v-if="!withdrawTracker">BSC chain · Waiting for Sirius confirmation</template>
+                  <template v-else-if="withdrawTracker.bscConfirmed">Confirmed on BSC chain</template>
+                  <template v-else-if="withdrawTracker.bscTxHash">Confirming on BSC chain…</template>
+                  <template v-else-if="withdrawTracker.siriusConfirmed">Sending {{ withdrawTracker.amountText }} {{ withdrawTracker.token }} to BSC…</template>
+                  <template v-else>Waiting for Sirius confirmation</template>
                 </div>
-                <div v-if="withdrawTracker.bscTxHash" class="wp-sub mono">
+                <div v-if="withdrawTracker?.bscTxHash" class="wp-sub mono">
                   <a
                     :href="`${bscExplorerBase}/tx/${withdrawTracker.bscTxHash}`"
                     target="_blank"
@@ -267,8 +266,11 @@
                     View on BscScan ({{ shortAddr(withdrawTracker.bscTxHash) }}) ↗
                   </a>
                 </div>
-                <div v-else-if="withdrawTracker.error" class="wp-sub error-text">
+                <div v-else-if="withdrawTracker?.error" class="wp-sub error-text">
                   {{ withdrawTracker.error }}
+                </div>
+                <div v-else class="wp-sub mono">
+                  {{ bscRecipient.trim() ? `Destination: ${shortAddr(bscRecipient.trim())}` : 'Delivered automatically to your BSC address' }}
                 </div>
               </div>
             </div>
@@ -1026,15 +1028,23 @@ watch(
   padding: 16px;
 }
 .bridge-modal {
-  width: 100%;
-  max-width: 500px;
+  width: 500px;
+  max-width: 100%;
+  height: 640px;
   max-height: 90vh;
-  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
   background: #0f172a;
   border: 1px solid #1e293b;
   border-radius: 12px;
   color: #e2e8f0;
   padding: 18px 20px;
+}
+.bridge-body {
+  flex: 1 1 auto;
+  overflow-y: auto;
+  padding-right: 2px;
 }
 .bridge-header {
   display: flex;
