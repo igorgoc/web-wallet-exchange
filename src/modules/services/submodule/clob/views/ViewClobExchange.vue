@@ -152,18 +152,6 @@
           <span class="faucet-txt">Bridge</span>
         </button>
 
-        <!-- Testnet Faucet Button -->
-        <button 
-          v-if="getActiveNetworkId() !== 184 && isFaucetSupported" 
-          type="button" 
-          class="mobile-faucet-btn" 
-          @click="claimFaucet" 
-          :disabled="isClaimingFaucet"
-          title="Get test funds for this wallet"
-        >
-          <span class="faucet-txt">{{ isClaimingFaucet ? 'Claiming...' : 'Faucet' }}</span>
-        </button>
-
         <!-- Connection Status Dot -->
         <div class="conn-dot-container flex-shrink-0" :title="isConnected ? 'Connected' : 'Reconnecting...'">
           <span class="conn-dot" :class="isConnected ? 'online' : 'offline'"></span>
@@ -1497,7 +1485,6 @@ const route = useRoute();
 // Hoisted Node Sync & WebSocket state (must precede all watchers to prevent TDZ errors)
 const tradeTimestampMap = new Map<string, string>();
 let pollTimer: any = null;
-let faucetPoller: ReturnType<typeof setInterval> | null = null;
 let pollTickCount = 0;
 let syncInFlight = false;
 let syncQueued = false;
@@ -1528,7 +1515,6 @@ function handleBackToWallet() {
 }
 
 // Dynamic exchange network parameters (auto-synced with backend /api/clob/config)
-const isFaucetSupported = ref<boolean>(true);
 const runtimeMosaicsNetworkId = ref<number | null>(null);
 const runtimeXpxMosaicId = ref<string>('');
 const runtimeUsdtMosaicId = ref<string>('');
@@ -2307,92 +2293,6 @@ function handleApiError(res: Response, data: any, defaultTitle = 'Request Failed
     return;
   }
   showToast(defaultTitle, errMsg, 'error', 6000);
-}
-
-const isClaimingFaucet = ref<boolean>(false);
-
-async function claimFaucet() {
-  if (isClaimingFaucet.value) return;
-  if (getActiveNetworkId() === 184 || !isFaucetSupported.value) {
-    showToast(
-      'Faucet Unavailable',
-      'Test funds are only available on testnet.',
-      'warning',
-      5000
-    );
-    return;
-  }
-  const pubKey = activeAccount.value?.publicKey;
-  const targetAddr = activeAccount.value?.address;
-  if (!pubKey && !targetAddr) {
-    showToast(
-      'Wallet Required',
-      'Select or connect a wallet before claiming test funds.',
-      'warning',
-      5000
-    );
-    return;
-  }
-
-  if (!clobApiBase.value) {
-    showToast('Exchange Unavailable', clobApiUnavailableReason.value || 'The exchange service is currently unavailable.', 'error');
-    return;
-  }
-
-  isClaimingFaucet.value = true;
-  showToast(
-    'Requesting Test Funds',
-    'Sending 50 XPX, 100 USDT, and 0.1 BNB to your wallet...',
-    'info',
-    4000
-  );
-
-  try {
-    const res = await fetch(`${clobApiBase.value}/api/clob/faucet`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ publicKey: pubKey, address: targetAddr, directL1: true }),
-    });
-    const data = await res.json();
-    if (data.ok && data.txHash) {
-      await fetchOnChainBalances();
-      showToast(
-        'Test Funds Sent',
-        `+${data.amountXpx || 50} XPX, +${data.amountUsdt || 100} USDT, and +${data.amountBnb || 0.1} BNB sent to your wallet. Available in ~15s.`,
-        'success',
-        7000,
-        data.txHash
-      );
-      // Active verification poller: auto-refresh every 2.5s for 25s (cleaned up on repeat claim or unmount)
-      if (faucetPoller) {
-        clearInterval(faucetPoller);
-        faucetPoller = null;
-      }
-      let pollCount = 0;
-      faucetPoller = setInterval(async () => {
-        pollCount++;
-        try {
-          await fetchOnChainBalances();
-          if (pollCount >= 10 && faucetPoller) {
-            clearInterval(faucetPoller);
-            faucetPoller = null;
-          }
-        } catch (_) {}
-      }, 2500);
-      return;
-    } else {
-      handleApiError(res, data, 'Faucet Failed');
-    }
-  } catch (err: any) {
-    showToast(
-      'Faucet Unavailable',
-      err?.message || 'Could not reach the faucet service. Please try again.',
-      'error',
-      6000
-    );
-  } finally {
-    isClaimingFaucet.value = false;
-  }
 }
 
 // Initial Order Book State
@@ -4411,7 +4311,6 @@ async function fetchClobConfig() {
     if (res.ok) {
       const data = await res.json();
       if (data && data.ok) {
-        if (typeof data.faucetEnabled === 'boolean') isFaucetSupported.value = data.faucetEnabled;
         const cfgNet = Number(data.networkType || data.network?.networkType || 0);
         if (cfgNet === 168 || cfgNet === 184) {
           runtimeMosaicsNetworkId.value = cfgNet;
@@ -4486,10 +4385,6 @@ onUnmounted(() => {
   disconnectClobWs();
   clearChartOrderLines();
   lockTradingSession();
-  if (faucetPoller) {
-    clearInterval(faucetPoller);
-    faucetPoller = null;
-  }
   if (flashClearTimer) {
     clearTimeout(flashClearTimer);
     flashClearTimer = null;
