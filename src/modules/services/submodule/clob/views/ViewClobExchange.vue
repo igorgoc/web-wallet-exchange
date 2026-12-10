@@ -89,6 +89,17 @@
           </div>
         </div>
 
+        <!-- Always-visible Network Identity Badge (Testnet 2 vs Mainnet) -->
+        <span
+          class="font-mono text-[10px] font-bold uppercase px-2 py-0.5 rounded border flex-shrink-0"
+          :class="getActiveNetworkId() === 184
+            ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/35'
+            : 'bg-amber-500/15 text-amber-300 border-amber-500/40'"
+          :title="getActiveNetworkId() === 184 ? 'Connected to Sirius Mainnet (Network ID 184)' : 'Connected to Sirius Testnet 2 (Network ID 168) — test tokens only'"
+        >
+          {{ getActiveNetworkId() === 184 ? 'MAINNET' : 'TESTNET 2' }}
+        </span>
+
         <div class="stat-item main-price mobile-hide">
           <span class="stat-val font-mono stat-price-white">{{ formatCleanPrice(currentPrice) }}</span>
           <span class="stat-change font-mono" :class="change24h >= 0 ? 'up' : 'down'">
@@ -184,7 +195,7 @@
                 <span class="lbl">H</span><span class="ohlc-val">{{ formatCleanPrice((hoverCandle || latestCandle)!.h) }}</span>
                 <span class="lbl">L</span><span class="ohlc-val">{{ formatCleanPrice((hoverCandle || latestCandle)!.l) }}</span>
                 <span class="lbl">C</span><span class="ohlc-val" :class="(hoverCandle || latestCandle)!.c >= (hoverCandle || latestCandle)!.o ? 'up' : 'down'">{{ formatCleanPrice((hoverCandle || latestCandle)!.c) }}</span>
-                <span class="lbl ml-2">Vol</span><span class="ohlc-val text-slate-300">{{ ((hoverCandle || latestCandle)!.v || 0).toLocaleString() }}</span>
+                <span class="lbl ml-2">{{ activeInterval }} Vol</span><span class="ohlc-val text-slate-300">{{ ((hoverCandle || latestCandle)!.v || 0).toLocaleString() }}</span>
               </div>
             </div>
             <div class="chart-actions">
@@ -502,7 +513,14 @@
                   {{ lastTradeSide === 'buy' ? '↑' : '↓' }}
                 </span>
               </div>
-              <span class="text-xs font-mono text-slate-400">Spread: {{ spreadPct }}%</span>
+              <span
+                v-if="isBookCrossed"
+                class="text-xs font-mono font-semibold text-amber-300"
+                title="Best Bid is at or above Best Ask (overlapping Sirius L1 resting offers awaiting sweep)"
+              >
+                Crossed
+              </span>
+              <span v-else class="text-xs font-mono text-slate-400">Spread: {{ spreadPct }}%</span>
             </div>
 
             <!-- Bids (Green / Buy Orders) - Rows nearest the spread -->
@@ -1135,7 +1153,14 @@
             <span class="font-mono font-bold text-sm" :class="lastTradeSide === 'buy' ? 'text-emerald-400' : 'text-rose-400'">
               {{ formatCleanPrice(orderBookMidPrice) }} {{ quoteSymbol }}
             </span>
-            <span class="text-xs text-slate-400 font-mono">Spread: {{ spreadPct }}%</span>
+            <span
+              v-if="isBookCrossed"
+              class="text-xs font-mono font-semibold text-amber-300"
+              title="Best Bid is at or above Best Ask (overlapping Sirius L1 resting offers awaiting sweep)"
+            >
+              Crossed
+            </span>
+            <span v-else class="text-xs text-slate-400 font-mono">Spread: {{ spreadPct }}%</span>
           </div>
           <!-- Full Bids List -->
           <div class="mobile-full-ob-list">
@@ -2313,6 +2338,10 @@ const spreadPct = computed(() => {
   return bestAsk > 0 ? ((spread.value / bestAsk) * 100).toFixed(2) : '0.00';
 });
 
+
+const isBookCrossed = computed(() => {
+  return bids.value.length > 0 && asks.value.length > 0 && bids.value[0].price >= asks.value[0].price;
+});
 
 const bestBidPrice = computed(() => {
   return bids.value.length ? bids.value[0].price : currentPrice.value;
