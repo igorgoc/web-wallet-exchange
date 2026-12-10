@@ -205,8 +205,65 @@
           :disabled="submittingWithdraw || !withdrawQuote?.ok || !bscRecipient.trim() || bridgeInfo?.paused"
           @click="submitSiriusWithdraw"
         >
-          {{ submittingWithdraw ? 'Signing & Broadcasting...' : `Withdraw ${withdrawAmount || '0'} ${token} to BSC` }}
+          {{ submittingWithdraw ? 'Sending...' : `Withdraw ${withdrawAmount || '0'} ${token} to BSC` }}
         </button>
+
+        <!-- Live 3-Step Withdrawal Progress -->
+        <div v-if="withdrawTracker" class="card-box withdraw-progress-box">
+          <div class="label-split" style="margin-bottom: 10px;">
+            <span class="card-label" style="margin: 0;">
+              Withdrawal Status · {{ withdrawTracker.amountText }} {{ withdrawTracker.token }}
+            </span>
+            <span class="mono" style="font-size: 11px; color: #94a3b8;">
+              {{ withdrawTracker.bscConfirmed ? 'Done' : `${withdrawTrackerElapsedSec}s` }}
+            </span>
+          </div>
+
+          <div class="wp-steps">
+            <div class="wp-step" :class="withdrawTracker.siriusConfirmed ? 'done' : 'active'">
+              <span class="wp-dot">{{ withdrawTracker.siriusConfirmed ? '✓' : '' }}</span>
+              <div class="wp-text">
+                <div class="wp-title">
+                  {{ withdrawTracker.siriusConfirmed ? 'Confirmed on Sirius chain' : `Confirming on Sirius chain… (${withdrawTrackerElapsedSec}s)` }}
+                </div>
+                <div class="wp-sub mono">{{ shortAddr(withdrawTracker.siriusTxHash) }}</div>
+              </div>
+            </div>
+
+            <div class="wp-step" :class="withdrawTracker.bscConfirmed ? 'done' : (withdrawTracker.siriusConfirmed ? 'active' : 'waiting')">
+              <span class="wp-dot">{{ withdrawTracker.bscConfirmed ? '✓' : '' }}</span>
+              <div class="wp-text">
+                <div class="wp-title">
+                  <template v-if="withdrawTracker.bscConfirmed">
+                    Confirmed on BSC chain
+                  </template>
+                  <template v-else-if="withdrawTracker.bscTxHash">
+                    Confirming on BSC chain…
+                  </template>
+                  <template v-else-if="withdrawTracker.siriusConfirmed">
+                    Sending {{ withdrawTracker.amountText }} {{ withdrawTracker.token }} to BSC…
+                  </template>
+                  <template v-else>
+                    Waiting for Sirius confirmation
+                  </template>
+                </div>
+                <div v-if="withdrawTracker.bscTxHash" class="wp-sub mono">
+                  <a
+                    :href="`${bscExplorerBase}/tx/${withdrawTracker.bscTxHash}`"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    class="wp-link"
+                  >
+                    View on BscScan ({{ shortAddr(withdrawTracker.bscTxHash) }}) ↗
+                  </a>
+                </div>
+                <div v-else-if="withdrawTracker.error" class="wp-sub error-text">
+                  {{ withdrawTracker.error }}
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
 
         <!-- Self-Claim Escape Hatch if Proof is Ready -->
         <div v-if="latestWithdrawProof?.proof?.ok" class="card-box claim-box">
@@ -370,12 +427,54 @@ const loadingReserves = ref<boolean>(false);
 
 const statusNotice = ref<string>('');
 const statusNoticeType = ref<'info' | 'success' | 'error'>('info');
+const withdrawTracker = ref<{
+  siriusTxHash: string;
+  amountText: string;
+  token: string;
+  recipient: string;
+  startedAtMs: number;
+  siriusConfirmed: boolean;
+  bscTxHash: string | null;
+  bscConfirmed: boolean;
+  error: string | null;
+} | null>(null);
+const withdrawTrackerNowMs = ref<number>(Date.now());
+let withdrawClockTimer: any = null;
 let quoteTimer: any = null;
 let withdrawPollTimer: any = null;
 let copyResetTimer: any = null;
 let quoteReqSeq = 0;
 let withdrawPollSeq = 0;
 let isBridgeModalAlive = true;
+
+const withdrawTrackerElapsedSec = computed(() => {
+  if (!withdrawTracker.value) return 0;
+  return Math.max(1, Math.floor((withdrawTrackerNowMs.value - withdrawTracker.value.startedAtMs) / 1000));
+});
+
+const bscExplorerBase = computed(() => {
+  const fromCfg = String(bridgeInfo.value?.bsc?.explorerUrl || '').replace(/\/$/, '');
+  if (fromCfg) return fromCfg;
+  return Number(bridgeInfo.value?.bsc?.chainId) === 56 ? 'https://bscscan.com' : 'https://testnet.bscscan.com';
+});
+
+function stopWithdrawClock() {
+  if (withdrawClockTimer) {
+    clearInterval(withdrawClockTimer);
+    withdrawClockTimer = null;
+  }
+}
+
+function startWithdrawClock() {
+  stopWithdrawClock();
+  withdrawTrackerNowMs.value = Date.now();
+  withdrawClockTimer = setInterval(() => {
+    withdrawTrackerNowMs.value = Date.now();
+    if (!withdrawTracker.value || withdrawTracker.value.bscConfirmed) {
+      stopWithdrawClock();
+    }
+  }, 1000);
+}
 
 /**
  * Pure string -> BigInt quantization to 6 decimals (exact 1e12 wei multiples), avoiding IEEE-754 float drift.
@@ -390,6 +489,7 @@ function parseQuantizedWei(rawInput: string): bigint {
 
 onUnmounted(() => {
   isBridgeModalAlive = false;
+  stopWithdrawClock();
   if (quoteTimer) clearTimeout(quoteTimer);
   if (withdrawPollTimer) clearTimeout(withdrawPollTimer);
   if (copyResetTimer) clearTimeout(copyResetTimer);
@@ -716,43 +816,110 @@ async function submitSiriusWithdraw() {
     const withdrawnToken = token.value;
     withdrawAmount.value = '';
     withdrawQuote.value = null;
-    setNotice(
-      `Withdrawal sent on Sirius (${shortAddr(txHash)}). Once confirmed (~30–60s), ${withdrawnNetFloat} ${withdrawnToken} will be released to your BSC address.`,
-      'success'
-    );
+    latestWithdrawProof.value = null;
+    setNotice('');
+    withdrawTracker.value = {
+      siriusTxHash: txHash,
+      amountText: String(withdrawnNetFloat),
+      token: withdrawnToken,
+      recipient,
+      startedAtMs: Date.now(),
+      siriusConfirmed: false,
+      bscTxHash: null,
+      bscConfirmed: false,
+      error: null,
+    };
+    startWithdrawClock();
     emit('transfer-submitted');
 
-    // Bounded recursive poller (every 12s up to 10 attempts = ~2 min) so slower Sirius blocks still surface proof automatically
+    // Live poller: tracks Sirius confirmation first, then BSC delivery & confirmation (every 5s up to 5 min)
     if (withdrawPollTimer) clearTimeout(withdrawPollTimer);
     const pollSeq = ++withdrawPollSeq;
     let pollAttempts = 0;
+    const targetTransferId = `OUT:${String(txHash || '').toUpperCase()}`;
     const pollVerifyWithdraw = async () => {
       if (!isBridgeModalAlive || !props.visible || pollSeq !== withdrawPollSeq) return;
       pollAttempts += 1;
       try {
-        const vRes = await axios.post(`${props.apiBase}/api/bridge/withdraw/verify`, { siriusTxHash: txHash });
-        if (!isBridgeModalAlive || pollSeq !== withdrawPollSeq) return;
-        if (vRes.data?.status === 'COMPLETED') {
-          latestWithdrawProof.value = null;
-          setNotice(
-            `Withdrawal complete! ${withdrawnNetFloat} ${withdrawnToken} was sent to your BSC address.`,
-            'success'
+        // 1. Check Sirius L1 confirmation quickly if not yet confirmed on Sirius
+        if (withdrawTracker.value && !withdrawTracker.value.siriusConfirmed) {
+          try {
+            const stRes = await axios.get(`${props.apiBase}/api/l1-exchange/tx-status`, {
+              params: { hash: txHash },
+              timeout: 6000,
+            });
+            if (stRes.data?.stage === 'confirmed' && withdrawTracker.value) {
+              withdrawTracker.value.siriusConfirmed = true;
+            }
+          } catch (_) {}
+        }
+
+        // 2. Ask bridge to verify / sign / release once Sirius is confirmed (or after 10s)
+        if (withdrawTracker.value?.siriusConfirmed || pollAttempts >= 2) {
+          try {
+            const vRes = await axios.post(`${props.apiBase}/api/bridge/withdraw/verify`, { siriusTxHash: txHash });
+            if (!isBridgeModalAlive || pollSeq !== withdrawPollSeq) return;
+            const vd = vRes.data || {};
+            if (withdrawTracker.value) {
+              if (vd.status === 'BURNED' || vd.status === 'SIGNED' || vd.status === 'RELAYED' || vd.status === 'COMPLETED' || vd.proof?.ok) {
+                withdrawTracker.value.siriusConfirmed = true;
+              }
+              if (vd.bscTxHash || vd.destTxHash) {
+                withdrawTracker.value.bscTxHash = vd.bscTxHash || vd.destTxHash;
+              }
+              if (vd.status === 'COMPLETED') {
+                withdrawTracker.value.siriusConfirmed = true;
+                withdrawTracker.value.bscConfirmed = true;
+                withdrawTracker.value.error = null;
+                latestWithdrawProof.value = null;
+                stopWithdrawClock();
+                fetchTransfers();
+                return;
+              }
+            }
+            if (vd.proof?.ok) {
+              latestWithdrawProof.value = vd;
+            }
+          } catch (_) {}
+        }
+
+        // 3. Also check /api/bridge/transfers so background relayer completion is picked up immediately
+        try {
+          const tRes = await axios.get(`${props.apiBase}/api/bridge/transfers`, {
+            params: { siriusAddress: props.siriusAddress },
+            timeout: 6000,
+          });
+          if (!isBridgeModalAlive || pollSeq !== withdrawPollSeq) return;
+          const rows = Array.isArray(tRes.data?.transfers) ? tRes.data.transfers : [];
+          recentTransfers.value = rows;
+          const match = rows.find(
+            (r: any) =>
+              String(r.transfer_id || '').toUpperCase() === targetTransferId ||
+              String(r.sirius_burn_tx_hash || '').toUpperCase() === String(txHash || '').toUpperCase()
           );
-          fetchTransfers();
-          return;
-        }
-        if (vRes.data?.proof?.ok) {
-          latestWithdrawProof.value = vRes.data;
-          fetchTransfers();
-          return;
-        }
-        fetchTransfers();
+          if (match && withdrawTracker.value) {
+            if (match.status === 'BURNED' || match.status === 'SIGNED' || match.status === 'RELAYED' || match.status === 'COMPLETED') {
+              withdrawTracker.value.siriusConfirmed = true;
+            }
+            if (match.dest_tx_hash) {
+              withdrawTracker.value.bscTxHash = match.dest_tx_hash;
+            }
+            if (match.status === 'COMPLETED') {
+              withdrawTracker.value.siriusConfirmed = true;
+              withdrawTracker.value.bscConfirmed = true;
+              withdrawTracker.value.error = null;
+              latestWithdrawProof.value = null;
+              stopWithdrawClock();
+              return;
+            }
+          }
+        } catch (_) {}
       } catch (_) {}
-      if (pollAttempts < 10 && isBridgeModalAlive && props.visible && pollSeq === withdrawPollSeq) {
-        withdrawPollTimer = setTimeout(pollVerifyWithdraw, 12000);
+      if (pollAttempts < 60 && isBridgeModalAlive && props.visible && pollSeq === withdrawPollSeq) {
+        withdrawPollTimer = setTimeout(pollVerifyWithdraw, 5000);
       }
     };
-    withdrawPollTimer = setTimeout(pollVerifyWithdraw, 15000);
+    withdrawPollTimer = setTimeout(pollVerifyWithdraw, 4000);
   } catch (err: any) {
     setNotice(err?.response?.data?.error || err?.message || 'Withdrawal failed', 'error');
   } finally {
@@ -789,7 +956,14 @@ async function claimWithdrawOnBsc(proof: any) {
     setNotice(`Claim submitted on BSC (${shortAddr(tx.hash)}). Waiting for confirmation...`, 'info');
     const claimRec = await tx.wait();
     if (!claimRec || claimRec.status !== 1) throw new Error('BSC claim transaction reverted');
-    setNotice(`Claim confirmed on BSC (${shortAddr(tx.hash)}).`, 'success');
+    if (withdrawTracker.value) {
+      withdrawTracker.value.siriusConfirmed = true;
+      withdrawTracker.value.bscTxHash = tx.hash;
+      withdrawTracker.value.bscConfirmed = true;
+      stopWithdrawClock();
+    }
+    latestWithdrawProof.value = null;
+    setNotice(`Confirmed on BSC (${shortAddr(tx.hash)}).`, 'success');
     fetchTransfers();
   } catch (err: any) {
     setNotice(err?.shortMessage || err?.message || 'BSC claim failed', 'error');
@@ -812,6 +986,7 @@ watch(
       loadBridgeData();
     } else {
       withdrawPollSeq += 1;
+      stopWithdrawClock();
       if (quoteTimer) { clearTimeout(quoteTimer); quoteTimer = null; }
       if (withdrawPollTimer) { clearTimeout(withdrawPollTimer); withdrawPollTimer = null; }
     }
@@ -1091,4 +1266,55 @@ watch(
 .dir-tag.out { background: rgba(245, 158, 11, 0.15); color: #fbbf24; }
 .status-tag { font-size: 11px; color: #94a3b8; }
 .transfer-meta { margin-top: 4px; font-size: 11px; color: #64748b; }
+.withdraw-progress-box {
+  margin-top: 12px;
+  border-color: rgba(56, 189, 248, 0.25);
+}
+.wp-steps {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.wp-step {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+}
+.wp-dot {
+  width: 18px;
+  height: 18px;
+  border-radius: 999px;
+  flex-shrink: 0;
+  margin-top: 1px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 11px;
+  font-weight: 700;
+}
+.wp-step.done .wp-dot {
+  background: rgba(16, 185, 129, 0.2);
+  border: 1px solid #34d399;
+  color: #34d399;
+}
+.wp-step.active .wp-dot {
+  background: rgba(245, 158, 11, 0.2);
+  border: 1px solid #fbbf24;
+  animation: wpPulse 1.4s ease-in-out infinite;
+}
+.wp-step.waiting .wp-dot {
+  background: #1e293b;
+  border: 1px solid #475569;
+}
+@keyframes wpPulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.4; }
+}
+.wp-text { min-width: 0; }
+.wp-title { font-size: 12.5px; font-weight: 600; color: #e2e8f0; }
+.wp-step.done .wp-title { color: #34d399; }
+.wp-step.waiting .wp-title { color: #64748b; font-weight: 500; }
+.wp-sub { font-size: 11px; color: #94a3b8; margin-top: 2px; }
+.wp-link { color: #38bdf8; text-decoration: none; }
+.wp-link:hover { text-decoration: underline; }
 </style>
