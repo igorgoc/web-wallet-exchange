@@ -4512,13 +4512,13 @@ onUnmounted(() => {
 
 .header-brand-badge {
   position: absolute;
-  left: calc(50% + 190px);
+  left: calc(50% + 305px);
   top: 50%;
   transform: translate(-50%, -50%);
   display: inline-flex;
   align-items: center;
-  gap: 10px;
-  padding: 6px 18px;
+  gap: 12px;
+  padding: 8px 22px;
   border-radius: 999px;
   background: #0d1512;
   border: 1px solid #1e332b;
@@ -4528,13 +4528,13 @@ onUnmounted(() => {
 }
 
 .header-brand-icon {
-  height: 26px;
+  height: 32px;
   width: auto;
   display: block;
 }
 
 .header-brand-text {
-  font-size: 16px;
+  font-size: 19px;
   font-weight: 800;
   letter-spacing: 0.12em;
   color: #f8fafc;
