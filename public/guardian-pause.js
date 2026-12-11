@@ -53,10 +53,12 @@
 
   async function readPausedState() {
     const net = getNet();
-    const vault = vaultInput.value.trim();
+    const vault = net.defaultVault;
+    vaultInput.value = vault || '(Mainnet Vault not deployed yet)';
     if (!isValidAddress(vault)) {
-      vaultStatus.textContent = 'Invalid Address';
+      vaultStatus.textContent = 'Not Configured';
       vaultStatus.className = 'badge unknown';
+      pauseBtn.disabled = true;
       return null;
     }
     try {
@@ -114,13 +116,18 @@
 
       await ensureChain(net);
       const isPaused = await readPausedState();
-      pauseBtn.disabled = isPaused === true;
+      // Only enable Pause after live paused() confirmed ACTIVE (false) on the pinned official vault
+      pauseBtn.disabled = isPaused !== false;
       log(
         'Connected: ' +
           connectedAccount +
           ' on ' +
           net.name +
-          (isPaused ? '\nVault is ALREADY PAUSED.' : '\nReady. Tap "2. EMERGENCY PAUSE VAULT" to freeze.')
+          (isPaused === true
+            ? '\nVault is ALREADY PAUSED.'
+            : isPaused === false
+              ? '\nVerified ACTIVE official Vault (' + net.defaultVault + ').\nReady. Tap "2. EMERGENCY PAUSE VAULT" to freeze.'
+              : '\nCould not verify Vault paused() state — button remains disabled.')
       );
     } catch (err) {
       log('Connect error: ' + (err.message || err));
@@ -133,9 +140,9 @@
       return;
     }
     const net = getNet();
-    const vault = vaultInput.value.trim();
-    if (!isValidAddress(vault)) {
-      log('Invalid vault address.');
+    const vault = net.defaultVault;
+    if (!isValidAddress(vault) || vaultInput.value.trim().toLowerCase() !== vault.toLowerCase()) {
+      log('Refused: Vault address is not a pinned official SiriusBridgeVault deployment.');
       return;
     }
     try {

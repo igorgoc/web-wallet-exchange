@@ -42,10 +42,19 @@ const CANONICAL_XPX_MOSAIC_BY_NET: Record<number, string> = {
   168: '13BFC518E40549D7',
   184: '402B2F579FAEBC59',
 };
+const OFFICIAL_UI_FEE_RECIPIENTS_BY_NET: Record<number, string[]> = {
+  168: ['VB3QOFNGGL7DENKPBW2RO3OVIXLOVLQ5F5WLG4XE'],
+  184: [
+    String((import.meta as any).env?.VITE_MAINNET_FEE_COLLECTOR_ADDRESS || 'XB3QOFNGGL7DENKPBW2RO3OVIXLOVLQ5F537V4JZ')
+      .replace(/[- ]/g, '')
+      .trim()
+      .toUpperCase(),
+  ].filter(Boolean),
+};
 const CLIENT_MAX_TX_FEE_ATOMIC = BigInt(2_000_000);         // Hard 2 XPX outer maxFee ceiling
 const CLIENT_MAX_GASLESS_FEE_ATOMIC = BigInt(600_000);      // Hard 0.60 XPX outer sponsor fee ceiling
 const CLIENT_MAX_GASLESS_REPAY_ATOMIC = BigInt(1_000_000);  // Hard 1 XPX max payback ceiling
-const CLIENT_MAX_UI_FEE_ATOMIC = BigInt(50_000_000);        // Hard UI fee safety cap
+const CLIENT_MAX_UI_FEE_ATOMIC = BigInt(10_000_000);        // Hard 10 XPX UI fee safety cap
 const TX_TYPE_TRANSFER = 16724;
 const TX_TYPE_AGGREGATE_COMPLETE = 16705;
 const TX_TYPE_EXCHANGE_OFFER = 16989;
@@ -262,8 +271,12 @@ export function buildAndSignL1TxPlan(signer: Account, txPlan: L1TxPlan): SignedT
       }
       const feeRecipient = String(desc.recipientAddress || '').replace(/[- ]/g, '').trim().toUpperCase();
       const expectedPrefix = signerNetType === 184 ? 'X' : 'V';
+      const allowedRecipients = OFFICIAL_UI_FEE_RECIPIENTS_BY_NET[signerNetType] || [];
       if (feeRecipient.length < 39 || !feeRecipient.startsWith(expectedPrefix)) {
         throw new Error(`Security refusal: invalid TRANSFER_UI_FEE recipientAddress (${desc.recipientAddress || 'empty'})`);
+      }
+      if (allowedRecipients.length > 0 && !allowedRecipients.includes(feeRecipient)) {
+        throw new Error(`Security refusal: unpinned TRANSFER_UI_FEE recipientAddress (${feeRecipient})`);
       }
       const mHex = String(desc.mosaicId || '').trim().toUpperCase();
       if (expectedXpxMosaic && mHex !== expectedXpxMosaic) {
