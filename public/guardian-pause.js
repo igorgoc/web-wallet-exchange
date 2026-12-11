@@ -5,14 +5,22 @@
     '97': {
       chainIdHex: '0x61',
       name: 'BSC Testnet',
-      rpcUrl: 'https://bsc-testnet-rpc.publicnode.com',
+      rpcUrls: [
+        'https://bsc-testnet-rpc.publicnode.com',
+        'https://data-seed-prebsc-1-s1.binance.org:8545',
+        'https://data-seed-prebsc-2-s1.binance.org:8545',
+      ],
       explorer: 'https://testnet.bscscan.com',
       defaultVault: '0x1602f94cB0e3A989F2C6e3bAd99c2C85b21860f3',
     },
     '56': {
       chainIdHex: '0x38',
       name: 'BSC Mainnet',
-      rpcUrl: 'https://bsc-dataseed.binance.org',
+      rpcUrls: [
+        'https://bsc-dataseed.binance.org',
+        'https://bsc-rpc.publicnode.com',
+        'https://bsc-dataseed1.defibit.io',
+      ],
       explorer: 'https://bscscan.com',
       defaultVault: '',
     },
@@ -51,32 +59,77 @@
     return NETWORKS[networkSelect.value] || NETWORKS['97'];
   }
 
+  async function queryPausedViaRpc(rpcUrl, vault) {
+    const res = await fetch(rpcUrl, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 1,
+        method: 'eth_call',
+        params: [{ to: vault, data: SEL_PAUSED }, 'latest'],
+      }),
+    });
+    if (!res.ok) throw new Error('HTTP ' + res.status);
+    const json = await res.json();
+    if (json.error || !json.result || json.result === '0x') {
+      throw new Error(json.error?.message || 'Empty eth_call result');
+    }
+    return BigInt(json.result) === 1n;
+  }
+
+  async function queryPausedViaWallet(vault) {
+    if (!window.ethereum || typeof window.ethereum.request !== 'function') {
+      throw new Error('Wallet provider unavailable');
+    }
+    const result = await window.ethereum.request({
+      method: 'eth_call',
+      params: [{ to: vault, data: SEL_PAUSED }, 'latest'],
+    });
+    if (!result || result === '0x') throw new Error('Empty wallet eth_call result');
+    return BigInt(result) === 1n;
+  }
+
   async function readPausedState() {
     const net = getNet();
     const vault = net.defaultVault;
     vaultInput.value = vault || '(Mainnet Vault not deployed yet)';
+    const bscScanLink = document.getElementById('bscscanBackupLink');
+    if (bscScanLink) {
+      if (isValidAddress(vault)) {
+        bscScanLink.href = net.explorer + '/address/' + vault + '#writeContract';
+        bscScanLink.textContent = 'Direct BscScan WriteContract (Zero-Cloudflare Backup)';
+      } else {
+        bscScanLink.href = net.explorer;
+        bscScanLink.textContent = 'BscScan Explorer (Mainnet Vault not deployed yet)';
+      }
+    }
     if (!isValidAddress(vault)) {
       vaultStatus.textContent = 'Not Configured';
       vaultStatus.className = 'badge unknown';
       pauseBtn.disabled = true;
       return null;
     }
-    try {
-      const res = await fetch(net.rpcUrl, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          jsonrpc: '2.0',
-          id: 1,
-          method: 'eth_call',
-          params: [{ to: vault, data: SEL_PAUSED }, 'latest'],
-        }),
-      });
-      const json = await res.json();
-      if (json.error || !json.result) {
-        throw new Error(json.error?.message || 'Empty eth_call result');
+
+    const errors = [];
+    // 1. Try all configured public RPC endpoints in order
+    for (const url of net.rpcUrls || []) {
+      try {
+        const isPaused = await queryPausedViaRpc(url, vault);
+        vaultStatus.textContent = isPaused ? 'PAUSED' : 'ACTIVE';
+        vaultStatus.className = 'badge ' + (isPaused ? 'paused' : 'active');
+        if (connectedAccount) {
+          pauseBtn.disabled = isPaused;
+        }
+        return isPaused;
+      } catch (err) {
+        errors.push(url + ': ' + (err.message || err));
       }
-      const isPaused = BigInt(json.result) === 1n;
+    }
+
+    // 2. Fallback to the connected wallet's own RPC provider (window.ethereum eth_call)
+    try {
+      const isPaused = await queryPausedViaWallet(vault);
       vaultStatus.textContent = isPaused ? 'PAUSED' : 'ACTIVE';
       vaultStatus.className = 'badge ' + (isPaused ? 'paused' : 'active');
       if (connectedAccount) {
@@ -84,11 +137,24 @@
       }
       return isPaused;
     } catch (err) {
-      vaultStatus.textContent = 'RPC Error';
-      vaultStatus.className = 'badge unknown';
-      log('Failed to read paused(): ' + (err.message || err));
-      return null;
+      errors.push('wallet: ' + (err.message || err));
     }
+
+    // 3. FAIL-OPEN: Never lock the guardian out of pausing during an RPC outage!
+    vaultStatus.textContent = 'Status Unknown (Fail-Open)';
+    vaultStatus.className = 'badge warn';
+    if (connectedAccount) {
+      pauseBtn.disabled = false;
+    }
+    log(
+      '⚠️ WARNING: Could not read paused() from any RPC or wallet provider.\n' +
+        'Pause button is ENABLED (fail-open) for pinned official Vault ' +
+        vault +
+        ' so you can still freeze the bridge in an emergency.\n(' +
+        errors.join(' | ') +
+        ')'
+    );
+    return null;
   }
 
   async function ensureChain(net) {
@@ -116,19 +182,36 @@
 
       await ensureChain(net);
       const isPaused = await readPausedState();
-      // Only enable Pause after live paused() confirmed ACTIVE (false) on the pinned official vault
-      pauseBtn.disabled = isPaused !== false;
-      log(
-        'Connected: ' +
-          connectedAccount +
-          ' on ' +
-          net.name +
-          (isPaused === true
-            ? '\nVault is ALREADY PAUSED.'
-            : isPaused === false
-              ? '\nVerified ACTIVE official Vault (' + net.defaultVault + ').\nReady. Tap "2. EMERGENCY PAUSE VAULT" to freeze.'
-              : '\nCould not verify Vault paused() state — button remains disabled.')
-      );
+      // Fail-open when status read failed (isPaused === null) so RPC outage never blocks emergency pause;
+      // still strictly requires a valid pinned official Vault address and disables if confirmed ALREADY PAUSED.
+      const hasPinnedVault = isValidAddress(net.defaultVault);
+      pauseBtn.disabled = !hasPinnedVault || isPaused === true;
+      if (isPaused === true) {
+        log('Connected: ' + connectedAccount + ' on ' + net.name + '\nVault is ALREADY PAUSED.');
+      } else if (isPaused === false) {
+        log(
+          'Connected: ' +
+            connectedAccount +
+            ' on ' +
+            net.name +
+            '\nVerified ACTIVE official Vault (' +
+            net.defaultVault +
+            ').\nReady. Tap "2. EMERGENCY PAUSE VAULT" to freeze.'
+        );
+      } else if (hasPinnedVault) {
+        log(
+          'Connected: ' +
+            connectedAccount +
+            ' on ' +
+            net.name +
+            '\n⚠️ WARNING: Could not read paused() state (all RPCs & wallet eth_call failed).\n' +
+            'Pause button is ENABLED (fail-open) for pinned official Vault ' +
+            net.defaultVault +
+            '.'
+        );
+      } else {
+        log('Connected: ' + connectedAccount + ' on ' + net.name + '\nNo official Vault configured for this chain yet.');
+      }
     } catch (err) {
       log('Connect error: ' + (err.message || err));
     }
