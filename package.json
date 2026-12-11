@@ -13,7 +13,7 @@
     "type-check": "vue-tsc --noEmit",
     "lint": "eslint . --ext .vue,.js,.jsx,.cjs,.mjs,.ts,.tsx,.cts,.mts --fix --ignore-path .gitignore",
     "test": "npx nightwatch --config tests/config/nightwatch.conf.js --headless --no-sandbox tests",
-    "test:unit": "node --test tests/unit/delegated_staking.test.js tests/unit/wallet_logic.test.js tests/unit/trading_session_security.test.js",
+    "test:unit": "node --test tests/unit/delegated_staking.test.js tests/unit/wallet_logic.test.js tests/unit/trading_session_security.test.js tests/unit/guardian_pause.test.js",
     "test:perf": "node tests/perf/perf_benchmark.mjs"
   },
   "dependencies": {
