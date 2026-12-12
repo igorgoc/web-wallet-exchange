@@ -3412,7 +3412,13 @@ async function submitOrder() {
         return;
       }
 
-      const signedTx = buildAndSignL1TxPlan(signer, quote.txPlan);
+      const signedTx = buildAndSignL1TxPlan(signer, quote.txPlan, {
+        side: l1Side as 'BUY' | 'SELL',
+        orderType: l1OrderType as 'LIMIT' | 'MARKET',
+        limitPrice: l1OrderType === 'MARKET' ? null : currentExecPrice,
+        is2Hop: Boolean(quote.is2Hop),
+        summary: quote.summary || null,
+      });
       const annRes = await announceSignedL1Tx(clobApiBase.value, signedTx, pairParam);
       if (annRes.ok) {
         const legsCount = quote.summary?.makerCount || 0;
