@@ -23,6 +23,8 @@ assert.ok(src.includes('assertTxPlanEconomicBounds(txPlan, economicBounds);'), '
 const viewSrc = fs.readFileSync(path.join(ROOT, 'src/modules/services/submodule/clob/views/ViewClobExchange.vue'), 'utf8');
 assert.ok(viewSrc.includes("intent: 'TRADE'"), 'ViewClobExchange trade path must pass intent: TRADE');
 assert.ok(viewSrc.includes("intent: 'CANCEL'"), 'ViewClobExchange cancel path must pass intent: CANCEL');
+assert.ok(viewSrc.includes('const expectedIs2Hop = Boolean(isTwoHopPair.value'), 'Hunt #7 H-2: is2Hop must be derived from user pair state, never trusted from server quote.is2Hop');
+assert.ok(!viewSrc.includes('is2Hop: Boolean(quote.is2Hop)'), 'Hunt #7 H-2: must not pass untrusted quote.is2Hop directly into buildAndSignL1TxPlan');
 
 // 2. Compile nativeL1Exchange.ts with local esbuild to a temp dir and execute real buildAndSignL1TxPlan!
 const outDir = path.join('/tmp', `sirius-fe-quote-bind-${Date.now()}`);
