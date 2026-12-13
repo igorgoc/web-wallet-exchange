@@ -3426,6 +3426,7 @@ async function submitOrder() {
 
       const signedTx = buildAndSignL1TxPlan(signer, quote.txPlan, {
         intent: 'TRADE',
+        pair: pairParam,
         side: l1Side as 'BUY' | 'SELL',
         orderType: l1OrderType as 'LIMIT' | 'MARKET',
         limitPrice: l1OrderType === 'MARKET' ? null : currentExecPrice,
@@ -3602,6 +3603,7 @@ async function cancelOrder(
       }
       const signedCancel = buildAndSignL1TxPlan(signer, plan.txPlan, {
         intent: 'CANCEL',
+        pair: pairParam,
       });
       const annRes = await announceSignedL1Tx(clobApiBase.value, signedCancel, pairParam);
       if (annRes.ok) {

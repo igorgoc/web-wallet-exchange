@@ -42,6 +42,22 @@ const CANONICAL_XPX_MOSAIC_BY_NET: Record<number, string> = {
   168: '13BFC518E40549D7',
   184: '402B2F579FAEBC59',
 };
+const CANONICAL_PAIR_MOSAICS_BY_NET: Record<number, { usdt: string; bnb: string }> = {
+  168: {
+    usdt: '4430AEFEF7E15D0C',
+    bnb: '3CC1D3CE7447B6F9',
+  },
+  184: {
+    usdt: String((import.meta as any).env?.VITE_SIRIUS_MAINNET_USDT_MOSAIC_ID || '')
+      .replace(/^0x/i, '')
+      .trim()
+      .toUpperCase(),
+    bnb: String((import.meta as any).env?.VITE_SIRIUS_MAINNET_BNB_MOSAIC_ID || '')
+      .replace(/^0x/i, '')
+      .trim()
+      .toUpperCase(),
+  },
+};
 const OFFICIAL_UI_FEE_RECIPIENTS_BY_NET: Record<number, string[]> = {
   168: ['VB3QOFNGGL7DENKPBW2RO3OVIXLOVLQ5F5WLG4XE'],
   184: [
@@ -220,12 +236,15 @@ function buildSingleTransaction(desc: L1TxDescriptor, netType: NetworkType, maxF
 
 export interface L1TradeEconomicBounds {
   intent?: 'TRADE';
+  pair?: string;
   side: 'BUY' | 'SELL';
   orderType?: 'LIMIT' | 'MARKET';
   limitPrice?: number | null;
   is2Hop?: boolean;
   allowReplace?: boolean;
-  maxSlippagePct?: number;
+  expectedMosaicId?: string | null;
+  expectedHop1MosaicId?: string | null;
+  expectedHop2MosaicId?: string | null;
   summary?: {
     sweepBaseAtomic?: string | number;
     sweepQuoteAtomic?: string | number;
@@ -236,25 +255,63 @@ export interface L1TradeEconomicBounds {
 
 export interface L1CancelIntentBounds {
   intent: 'CANCEL';
+  pair?: string;
   expectedMosaicId?: string | null;
   expectedOfferType?: number | null;
 }
 
 export type L1SignIntentBounds = L1TradeEconomicBounds | L1CancelIntentBounds;
 
+function resolveCanonicalPairMosaics(pairRaw: string | undefined, signerNetType: number): {
+  is2Hop: boolean;
+  quoteMosaicId: string;
+  usdtMosaicId: string;
+  bnbMosaicId: string;
+} {
+  const netMosaics = CANONICAL_PAIR_MOSAICS_BY_NET[signerNetType];
+  if (!netMosaics) {
+    throw new Error(`Security refusal: no canonical mosaic pin table for Sirius networkType (${signerNetType})`);
+  }
+  const p = String(pairRaw || '').trim().toLowerCase().replace('/', '_');
+  if (p === 'xpx_usdt') {
+    if (!/^[0-9A-F]{16}$/.test(netMosaics.usdt)) {
+      throw new Error(`Security refusal: canonical USDT mosaicId is not configured for networkType (${signerNetType})`);
+    }
+    return { is2Hop: false, quoteMosaicId: netMosaics.usdt, usdtMosaicId: netMosaics.usdt, bnbMosaicId: netMosaics.bnb };
+  }
+  if (p === 'xpx_bnb') {
+    if (!/^[0-9A-F]{16}$/.test(netMosaics.bnb)) {
+      throw new Error(`Security refusal: canonical BNB mosaicId is not configured for networkType (${signerNetType})`);
+    }
+    return { is2Hop: false, quoteMosaicId: netMosaics.bnb, usdtMosaicId: netMosaics.usdt, bnbMosaicId: netMosaics.bnb };
+  }
+  if (p === 'bnb_usdt') {
+    if (!/^[0-9A-F]{16}$/.test(netMosaics.usdt) || !/^[0-9A-F]{16}$/.test(netMosaics.bnb)) {
+      throw new Error(`Security refusal: canonical BNB/USDT mosaicIds are not configured for networkType (${signerNetType})`);
+    }
+    return { is2Hop: true, quoteMosaicId: netMosaics.usdt, usdtMosaicId: netMosaics.usdt, bnbMosaicId: netMosaics.bnb };
+  }
+  throw new Error(`Security refusal: unsupported or missing trading pair for mosaic pinning (${pairRaw || 'empty'})`);
+}
+
 /**
- * Hunt #6 H-1 (rc-3 strict): Mandatory client-side intent & economic validation binding
- * signed txPlan descriptor kinds, 1-hop & 2-hop leg prices, bridge XPX invariance, and
- * totals directly to the user's intent, limitPrice, and displayed summary BEFORE signing.
+ * Hunt #6 H-1 + Hunt #7 H-2 + Hunt #10 M-7 (rc-4 strict): Mandatory client-side intent,
+ * canonical mosaic pinning, AND economic validation binding signed txPlan descriptor kinds,
+ * traded mosaic IDs, 1-hop & 2-hop leg prices, bridge XPX invariance, and totals directly
+ * to the user's intent, selected pair, limitPrice, and displayed summary BEFORE signing.
  */
-function assertTxPlanEconomicBounds(txPlan: L1TxPlan, bounds: L1SignIntentBounds) {
+function assertTxPlanEconomicBounds(txPlan: L1TxPlan, bounds: L1SignIntentBounds, signerNetType: number) {
   if (!bounds || typeof bounds !== 'object') {
     throw new Error('Security refusal: buildAndSignL1TxPlan requires explicit intent/economicBounds before signing');
   }
 
   // Strict CANCEL intent: ONLY REMOVE_EXCHANGE_OFFER descriptors allowed — zero trades, adds, or transfers!
   if (bounds.intent === 'CANCEL') {
-    const expMosaic = bounds.expectedMosaicId ? String(bounds.expectedMosaicId).trim().toUpperCase() : '';
+    let expMosaic = bounds.expectedMosaicId ? String(bounds.expectedMosaicId).replace(/^0x/i, '').trim().toUpperCase() : '';
+    if (!expMosaic && bounds.pair) {
+      const resolved = resolveCanonicalPairMosaics(bounds.pair, signerNetType);
+      expMosaic = resolved.quoteMosaicId;
+    }
     const hasExpType = bounds.expectedOfferType === 0 || bounds.expectedOfferType === 1;
     for (const desc of txPlan.transactions) {
       if (desc.kind !== 'REMOVE_EXCHANGE_OFFER') {
@@ -266,7 +323,7 @@ function assertTxPlanEconomicBounds(txPlan: L1TxPlan, bounds: L1SignIntentBounds
         throw new Error('Security refusal: CANCEL REMOVE_EXCHANGE_OFFER descriptor contains no offers');
       }
       for (const o of desc.offers) {
-        if (expMosaic && String(o?.mosaicId || '').trim().toUpperCase() !== expMosaic) {
+        if (expMosaic && String(o?.mosaicId || '').replace(/^0x/i, '').trim().toUpperCase() !== expMosaic) {
           throw new Error(`Security refusal: CANCEL mosaicId (${o?.mosaicId}) does not match expected (${expMosaic})`);
         }
         const t = Number(o?.offerType ?? o?.type);
@@ -289,6 +346,40 @@ function assertTxPlanEconomicBounds(txPlan: L1TxPlan, bounds: L1SignIntentBounds
   const allowReplace = Boolean(bounds.allowReplace);
   const summary = bounds.summary || null;
 
+  // Hunt #10 M-7: Pin canonical expected mosaicId(s) from user pair or explicit expected mosaic parameters!
+  let pinnedDirectMosaic = bounds.expectedMosaicId
+    ? String(bounds.expectedMosaicId).replace(/^0x/i, '').trim().toUpperCase()
+    : '';
+  let pinnedHop1Mosaic = bounds.expectedHop1MosaicId
+    ? String(bounds.expectedHop1MosaicId).replace(/^0x/i, '').trim().toUpperCase()
+    : '';
+  let pinnedHop2Mosaic = bounds.expectedHop2MosaicId
+    ? String(bounds.expectedHop2MosaicId).replace(/^0x/i, '').trim().toUpperCase()
+    : '';
+
+  if (bounds.pair) {
+    const resolved = resolveCanonicalPairMosaics(bounds.pair, signerNetType);
+    if (resolved.is2Hop !== is2Hop) {
+      throw new Error(
+        `Security refusal: pair (${bounds.pair}) hop mode (${resolved.is2Hop ? '2-hop' : '1-hop'}) disagrees with is2Hop (${is2Hop})`
+      );
+    }
+    if (!is2Hop) {
+      pinnedDirectMosaic = pinnedDirectMosaic || resolved.quoteMosaicId;
+    } else {
+      // BUY BNB: Hop 1 spends USDT -> XPX, Hop 2 spends XPX -> BNB
+      // SELL BNB: Hop 1 spends BNB -> XPX, Hop 2 spends XPX -> USDT
+      pinnedHop1Mosaic = pinnedHop1Mosaic || (side === 'BUY' ? resolved.usdtMosaicId : resolved.bnbMosaicId);
+      pinnedHop2Mosaic = pinnedHop2Mosaic || (side === 'BUY' ? resolved.bnbMosaicId : resolved.usdtMosaicId);
+    }
+  }
+  if (!is2Hop && !/^[0-9A-F]{16}$/.test(pinnedDirectMosaic)) {
+    throw new Error('Security refusal: 1-hop TRADE requires canonical pair or pinned 16-hex expectedMosaicId');
+  }
+  if (is2Hop && (!/^[0-9A-F]{16}$/.test(pinnedHop1Mosaic) || !/^[0-9A-F]{16}$/.test(pinnedHop2Mosaic))) {
+    throw new Error('Security refusal: 2-hop TRADE requires canonical pair or pinned hop1/hop2 mosaicIds');
+  }
+
   let totalSweepXpx = BigInt(0);
   let totalSweepQuote = BigInt(0);
   let totalAddXpx = BigInt(0);
@@ -308,18 +399,32 @@ function assertTxPlanEconomicBounds(txPlan: L1TxPlan, bounds: L1SignIntentBounds
       if (is2Hop || !allowReplace) {
         throw new Error('Security refusal: unexpected REMOVE_EXCHANGE_OFFER inside non-replace TRADE plan');
       }
+      for (const o of desc.offers || []) {
+        const legMosaic = String(o?.mosaicId || '').replace(/^0x/i, '').trim().toUpperCase();
+        if (legMosaic !== pinnedDirectMosaic) {
+          throw new Error(
+            `Security refusal: replace REMOVE_EXCHANGE_OFFER mosaicId (${legMosaic}) does not match pinned pair mosaic (${pinnedDirectMosaic})`
+          );
+        }
+      }
       continue;
     }
 
     if (desc.kind === 'EXCHANGE_OFFER' && Array.isArray(desc.offers)) {
       exchangeDescs.push(desc);
       for (const o of desc.offers) {
+        const legMosaic = String(o.mosaicId || '').replace(/^0x/i, '').trim().toUpperCase();
         const mAmt = BigInt(String(o.mosaicAmount || '0'));
         const cost = BigInt(String(o.cost || '0'));
         if (mAmt <= BigInt(0) || cost <= BigInt(0)) {
           throw new Error('Security refusal: EXCHANGE_OFFER leg has non-positive amount or cost');
         }
         if (!is2Hop) {
+          if (legMosaic !== pinnedDirectMosaic) {
+            throw new Error(
+              `Security refusal: EXCHANGE_OFFER mosaicId (${legMosaic}) does not match pinned pair mosaic (${pinnedDirectMosaic})`
+            );
+          }
           totalSweepQuote += mAmt;
           totalSweepXpx += cost;
           // Direct pair: both XPX and quote mosaic (wUSDT / wBNB) have 6 decimals, so quote/XPX = mAmt/cost
@@ -343,6 +448,12 @@ function assertTxPlanEconomicBounds(txPlan: L1TxPlan, bounds: L1SignIntentBounds
         throw new Error('Security refusal: 2-hop swap plan cannot contain ADD_EXCHANGE_OFFER');
       }
       for (const o of desc.offers) {
+        const legMosaic = String(o.mosaicId || '').replace(/^0x/i, '').trim().toUpperCase();
+        if (legMosaic !== pinnedDirectMosaic) {
+          throw new Error(
+            `Security refusal: ADD_EXCHANGE_OFFER mosaicId (${legMosaic}) does not match pinned pair mosaic (${pinnedDirectMosaic})`
+          );
+        }
         const mAmt = BigInt(String(o.mosaicAmount || '0'));
         const cost = BigInt(String(o.cost || '0'));
         if (mAmt <= BigInt(0) || cost <= BigInt(0)) {
@@ -373,8 +484,8 @@ function assertTxPlanEconomicBounds(txPlan: L1TxPlan, bounds: L1SignIntentBounds
     }
   }
 
-  // 2-Hop BNB/USDT economic validation:
-  //   - Exactly 2 EXCHANGE_OFFER hops on distinct mosaics
+  // 2-Hop BNB/USDT economic + mosaic pinning validation:
+  //   - Exactly 2 EXCHANGE_OFFER hops pinned to exact canonical Hop 1 & Hop 2 mosaics
   //   - Bridge XPX invariant: hop1XpxReceived >= hop2XpxSpent + totalUiFeeXpx (never quietly drain wallet XPX)
   //   - Effective execution price (USDT / BNB) bounded by limitPrice
   //   - Decoded BNB & USDT totals cross-checked against quote.summary
@@ -392,12 +503,24 @@ function assertTxPlanEconomicBounds(txPlan: L1TxPlan, bounds: L1SignIntentBounds
     const hop2Mosaics = new Set<string>();
 
     for (const o of hop1.offers || []) {
-      hop1Mosaics.add(String(o.mosaicId || '').trim().toUpperCase());
+      const mId = String(o.mosaicId || '').replace(/^0x/i, '').trim().toUpperCase();
+      if (mId !== pinnedHop1Mosaic) {
+        throw new Error(
+          `Security refusal: 2-hop Hop 1 mosaicId (${mId}) does not match pinned mosaic (${pinnedHop1Mosaic})`
+        );
+      }
+      hop1Mosaics.add(mId);
       hop1MosaicSum += BigInt(String(o.mosaicAmount || '0'));
       hop1XpxReceived += BigInt(String(o.cost || '0'));
     }
     for (const o of hop2.offers || []) {
-      hop2Mosaics.add(String(o.mosaicId || '').trim().toUpperCase());
+      const mId = String(o.mosaicId || '').replace(/^0x/i, '').trim().toUpperCase();
+      if (mId !== pinnedHop2Mosaic) {
+        throw new Error(
+          `Security refusal: 2-hop Hop 2 mosaicId (${mId}) does not match pinned mosaic (${pinnedHop2Mosaic})`
+        );
+      }
+      hop2Mosaics.add(mId);
       hop2MosaicSum += BigInt(String(o.mosaicAmount || '0'));
       hop2XpxSpent += BigInt(String(o.cost || '0'));
     }
@@ -501,8 +624,8 @@ function assertTxPlanEconomicBounds(txPlan: L1TxPlan, bounds: L1SignIntentBounds
 
 /**
  * Build and locally sign an unsigned L1 Exchange `txPlan` with the user's Main Wallet Account.
- * F-01 + Hunt #6 H-1 (rc-3): Enforces mandatory intent, local network, generationHash, maxFee,
- * UI fee, AND 1-hop / 2-hop trade economics checks before signing!
+ * F-01 + Hunt #6 H-1 + Hunt #7 H-2 + Hunt #10 M-7 (rc-4): Enforces mandatory intent, canonical
+ * mosaic pinning, local network, generationHash, maxFee, UI fee, AND 1-hop / 2-hop trade economics!
  */
 export function buildAndSignL1TxPlan(
   signer: Account,
@@ -512,9 +635,9 @@ export function buildAndSignL1TxPlan(
   if (!txPlan || !Array.isArray(txPlan.transactions) || txPlan.transactions.length === 0) {
     throw new Error('Empty L1 transaction plan');
   }
-  assertTxPlanEconomicBounds(txPlan, economicBounds);
-  const netType = txPlan.networkType as NetworkType;
   const signerNetType = signer.address.networkType as number;
+  assertTxPlanEconomicBounds(txPlan, economicBounds, signerNetType);
+  const netType = txPlan.networkType as NetworkType;
   if (Number(netType) !== signerNetType) {
     throw new Error(`Security refusal: txPlan networkType (${netType}) does not match active wallet network (${signerNetType})`);
   }
