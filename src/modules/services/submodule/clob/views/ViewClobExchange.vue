@@ -3413,10 +3413,12 @@ async function submitOrder() {
       }
 
       const signedTx = buildAndSignL1TxPlan(signer, quote.txPlan, {
+        intent: 'TRADE',
         side: l1Side as 'BUY' | 'SELL',
         orderType: l1OrderType as 'LIMIT' | 'MARKET',
         limitPrice: l1OrderType === 'MARKET' ? null : currentExecPrice,
         is2Hop: Boolean(quote.is2Hop),
+        allowReplace: !quote.is2Hop,
         summary: quote.summary || null,
       });
       const annRes = await announceSignedL1Tx(clobApiBase.value, signedTx, pairParam);
@@ -3586,7 +3588,9 @@ async function cancelOrder(
         if (!options.silent) showToast('Account Changed', 'Active wallet or network changed — cancellation aborted.', 'warning');
         return false;
       }
-      const signedCancel = buildAndSignL1TxPlan(signer, plan.txPlan);
+      const signedCancel = buildAndSignL1TxPlan(signer, plan.txPlan, {
+        intent: 'CANCEL',
+      });
       const annRes = await announceSignedL1Tx(clobApiBase.value, signedCancel, pairParam);
       if (annRes.ok) {
         const estSec = annRes.chainTiming?.nextBlockInSec || 15;
