@@ -3412,11 +3412,25 @@ async function submitOrder() {
         return;
       }
 
+      // Hunt #7 H-2: Derive is2Hop strictly from user-selected pair state (NEVER trust quote.is2Hop from server!)
+      const expectedIs2Hop = Boolean(isTwoHopPair.value || pairParam === 'bnb_usdt');
+      if (Boolean(quote.is2Hop) !== expectedIs2Hop) {
+        showToast(
+          'Security Refusal',
+          `Server quote routing mismatch (expected ${expectedIs2Hop ? '2-hop BNB/USDT' : 'direct pair'}).`,
+          'error',
+          7000
+        );
+        return;
+      }
+
       const signedTx = buildAndSignL1TxPlan(signer, quote.txPlan, {
+        intent: 'TRADE',
         side: l1Side as 'BUY' | 'SELL',
         orderType: l1OrderType as 'LIMIT' | 'MARKET',
         limitPrice: l1OrderType === 'MARKET' ? null : currentExecPrice,
-        is2Hop: Boolean(quote.is2Hop),
+        is2Hop: expectedIs2Hop,
+        allowReplace: !expectedIs2Hop,
         summary: quote.summary || null,
       });
       const annRes = await announceSignedL1Tx(clobApiBase.value, signedTx, pairParam);
@@ -3586,7 +3600,9 @@ async function cancelOrder(
         if (!options.silent) showToast('Account Changed', 'Active wallet or network changed — cancellation aborted.', 'warning');
         return false;
       }
-      const signedCancel = buildAndSignL1TxPlan(signer, plan.txPlan);
+      const signedCancel = buildAndSignL1TxPlan(signer, plan.txPlan, {
+        intent: 'CANCEL',
+      });
       const annRes = await announceSignedL1Tx(clobApiBase.value, signedCancel, pairParam);
       if (annRes.ok) {
         const estSec = annRes.chainTiming?.nextBlockInSec || 15;

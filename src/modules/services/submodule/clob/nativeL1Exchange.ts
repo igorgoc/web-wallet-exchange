@@ -219,10 +219,12 @@ function buildSingleTransaction(desc: L1TxDescriptor, netType: NetworkType, maxF
 }
 
 export interface L1TradeEconomicBounds {
+  intent?: 'TRADE';
   side: 'BUY' | 'SELL';
   orderType?: 'LIMIT' | 'MARKET';
   limitPrice?: number | null;
   is2Hop?: boolean;
+  allowReplace?: boolean;
   maxSlippagePct?: number;
   summary?: {
     sweepBaseAtomic?: string | number;
@@ -232,24 +234,85 @@ export interface L1TradeEconomicBounds {
   } | null;
 }
 
+export interface L1CancelIntentBounds {
+  intent: 'CANCEL';
+  expectedMosaicId?: string | null;
+  expectedOfferType?: number | null;
+}
+
+export type L1SignIntentBounds = L1TradeEconomicBounds | L1CancelIntentBounds;
+
 /**
- * Hunt #6 H-1: Client-side economic validation binding signed txPlan leg prices & amounts
- * directly to the user's limitPrice and displayed summary BEFORE signing.
+ * Hunt #6 H-1 (rc-3 strict): Mandatory client-side intent & economic validation binding
+ * signed txPlan descriptor kinds, 1-hop & 2-hop leg prices, bridge XPX invariance, and
+ * totals directly to the user's intent, limitPrice, and displayed summary BEFORE signing.
  */
-function assertTxPlanEconomicBounds(txPlan: L1TxPlan, bounds: L1TradeEconomicBounds) {
+function assertTxPlanEconomicBounds(txPlan: L1TxPlan, bounds: L1SignIntentBounds) {
+  if (!bounds || typeof bounds !== 'object') {
+    throw new Error('Security refusal: buildAndSignL1TxPlan requires explicit intent/economicBounds before signing');
+  }
+
+  // Strict CANCEL intent: ONLY REMOVE_EXCHANGE_OFFER descriptors allowed — zero trades, adds, or transfers!
+  if (bounds.intent === 'CANCEL') {
+    const expMosaic = bounds.expectedMosaicId ? String(bounds.expectedMosaicId).trim().toUpperCase() : '';
+    const hasExpType = bounds.expectedOfferType === 0 || bounds.expectedOfferType === 1;
+    for (const desc of txPlan.transactions) {
+      if (desc.kind !== 'REMOVE_EXCHANGE_OFFER') {
+        throw new Error(
+          `Security refusal: CANCEL intent cannot sign unexpected transaction kind (${String((desc as any)?.kind || 'unknown')})`
+        );
+      }
+      if (!Array.isArray(desc.offers) || desc.offers.length === 0) {
+        throw new Error('Security refusal: CANCEL REMOVE_EXCHANGE_OFFER descriptor contains no offers');
+      }
+      for (const o of desc.offers) {
+        if (expMosaic && String(o?.mosaicId || '').trim().toUpperCase() !== expMosaic) {
+          throw new Error(`Security refusal: CANCEL mosaicId (${o?.mosaicId}) does not match expected (${expMosaic})`);
+        }
+        const t = Number(o?.offerType ?? o?.type);
+        if (hasExpType && t !== bounds.expectedOfferType) {
+          throw new Error(`Security refusal: CANCEL offerType (${t}) does not match expected (${bounds.expectedOfferType})`);
+        }
+      }
+    }
+    return;
+  }
+
   const side = String(bounds.side || '').toUpperCase();
+  if (side !== 'BUY' && side !== 'SELL') {
+    throw new Error(`Security refusal: TRADE intent requires BUY or SELL side (got "${bounds.side}")`);
+  }
   const isLimit = String(bounds.orderType || 'LIMIT').toUpperCase() === 'LIMIT';
   const limitPrice = Number(bounds.limitPrice);
   const hasLimit = isLimit && Number.isFinite(limitPrice) && limitPrice > 0;
   const is2Hop = Boolean(bounds.is2Hop);
+  const allowReplace = Boolean(bounds.allowReplace);
   const summary = bounds.summary || null;
 
   let totalSweepXpx = BigInt(0);
   let totalSweepQuote = BigInt(0);
   let totalAddXpx = BigInt(0);
+  let totalUiFeeXpx = BigInt(0);
+  const exchangeDescs: L1TxDescriptor[] = [];
 
   for (const desc of txPlan.transactions) {
+    if (desc.kind === 'TRANSFER_UI_FEE') {
+      const feeRaw = String(desc.amountAtomic || '0').trim();
+      if (/^\d+$/.test(feeRaw)) {
+        totalUiFeeXpx += BigInt(feeRaw);
+      }
+      continue;
+    }
+
+    if (desc.kind === 'REMOVE_EXCHANGE_OFFER') {
+      if (is2Hop || !allowReplace) {
+        throw new Error('Security refusal: unexpected REMOVE_EXCHANGE_OFFER inside non-replace TRADE plan');
+      }
+      continue;
+    }
+
     if (desc.kind === 'EXCHANGE_OFFER' && Array.isArray(desc.offers)) {
+      exchangeDescs.push(desc);
       for (const o of desc.offers) {
         const mAmt = BigInt(String(o.mosaicAmount || '0'));
         const cost = BigInt(String(o.cost || '0'));
@@ -276,37 +339,132 @@ function assertTxPlanEconomicBounds(txPlan: L1TxPlan, bounds: L1TradeEconomicBou
         }
       }
     } else if (desc.kind === 'ADD_EXCHANGE_OFFER' && Array.isArray(desc.offers)) {
+      if (is2Hop) {
+        throw new Error('Security refusal: 2-hop swap plan cannot contain ADD_EXCHANGE_OFFER');
+      }
       for (const o of desc.offers) {
         const mAmt = BigInt(String(o.mosaicAmount || '0'));
         const cost = BigInt(String(o.cost || '0'));
         if (mAmt <= BigInt(0) || cost <= BigInt(0)) {
           throw new Error('Security refusal: ADD_EXCHANGE_OFFER leg has non-positive amount or cost');
         }
-        if (!is2Hop) {
-          totalAddXpx += cost;
-          const legPrice = Number(mAmt) / Number(cost);
-          if (hasLimit) {
-            // Allow 1% tolerance for whole-XPX ceiling rounding on tiny resting orders
-            const maxAllowed = limitPrice * 1.01;
-            const minAllowed = limitPrice * 0.99;
-            if (side === 'BUY' && legPrice > maxAllowed) {
-              throw new Error(
-                `Security refusal: resting BUY offer price (${legPrice}) exceeds user limitPrice (${limitPrice})`
-              );
-            }
-            if (side === 'SELL' && legPrice < minAllowed) {
-              throw new Error(
-                `Security refusal: resting SELL offer price (${legPrice}) is below user limitPrice (${limitPrice})`
-              );
-            }
+        totalAddXpx += cost;
+        const legPrice = Number(mAmt) / Number(cost);
+        if (hasLimit) {
+          // Allow 1% tolerance for whole-XPX ceiling rounding on tiny resting orders
+          const maxAllowed = limitPrice * 1.01;
+          const minAllowed = limitPrice * 0.99;
+          if (side === 'BUY' && legPrice > maxAllowed) {
+            throw new Error(
+              `Security refusal: resting BUY offer price (${legPrice}) exceeds user limitPrice (${limitPrice})`
+            );
+          }
+          if (side === 'SELL' && legPrice < minAllowed) {
+            throw new Error(
+              `Security refusal: resting SELL offer price (${legPrice}) is below user limitPrice (${limitPrice})`
+            );
           }
         }
       }
+    } else {
+      throw new Error(
+        `Security refusal: TRADE intent cannot sign unexpected transaction kind (${String((desc as any)?.kind || 'unknown')})`
+      );
     }
   }
 
-  // Cross-check decoded leg sums against quote.summary so a tampered/buggy summary cannot hide real leg cost!
-  if (!is2Hop && summary) {
+  // 2-Hop BNB/USDT economic validation:
+  //   - Exactly 2 EXCHANGE_OFFER hops on distinct mosaics
+  //   - Bridge XPX invariant: hop1XpxReceived >= hop2XpxSpent + totalUiFeeXpx (never quietly drain wallet XPX)
+  //   - Effective execution price (USDT / BNB) bounded by limitPrice
+  //   - Decoded BNB & USDT totals cross-checked against quote.summary
+  if (is2Hop) {
+    if (exchangeDescs.length !== 2) {
+      throw new Error(`Security refusal: 2-hop swap plan must contain exactly 2 EXCHANGE_OFFER hops (got ${exchangeDescs.length})`);
+    }
+    const hop1 = exchangeDescs[0];
+    const hop2 = exchangeDescs[1];
+    let hop1MosaicSum = BigInt(0);
+    let hop1XpxReceived = BigInt(0);
+    let hop2MosaicSum = BigInt(0);
+    let hop2XpxSpent = BigInt(0);
+    const hop1Mosaics = new Set<string>();
+    const hop2Mosaics = new Set<string>();
+
+    for (const o of hop1.offers || []) {
+      hop1Mosaics.add(String(o.mosaicId || '').trim().toUpperCase());
+      hop1MosaicSum += BigInt(String(o.mosaicAmount || '0'));
+      hop1XpxReceived += BigInt(String(o.cost || '0'));
+    }
+    for (const o of hop2.offers || []) {
+      hop2Mosaics.add(String(o.mosaicId || '').trim().toUpperCase());
+      hop2MosaicSum += BigInt(String(o.mosaicAmount || '0'));
+      hop2XpxSpent += BigInt(String(o.cost || '0'));
+    }
+
+    if (hop1Mosaics.size !== 1 || hop2Mosaics.size !== 1) {
+      throw new Error('Security refusal: each 2-hop leg must reference exactly one mosaicId');
+    }
+    const [m1] = Array.from(hop1Mosaics);
+    const [m2] = Array.from(hop2Mosaics);
+    if (!m1 || !m2 || m1 === m2) {
+      throw new Error('Security refusal: 2-hop swap hops must use two distinct mosaics');
+    }
+    if (hop1XpxReceived < hop2XpxSpent + totalUiFeeXpx) {
+      throw new Error(
+        `Security refusal: 2-hop bridge XPX deficit (hop1XpxReceived=${hop1XpxReceived.toString()} < hop2XpxSpent+fee=${(hop2XpxSpent + totalUiFeeXpx).toString()})`
+      );
+    }
+
+    // BUY BNB: Hop 1 spends USDT -> XPX, Hop 2 spends XPX -> receives BNB
+    // SELL BNB: Hop 1 spends BNB -> XPX, Hop 2 spends XPX -> receives USDT
+    const decodedBaseBnb = side === 'BUY' ? hop2MosaicSum : hop1MosaicSum;
+    const decodedQuoteUsdt = side === 'BUY' ? hop1MosaicSum : hop2MosaicSum;
+    if (decodedBaseBnb <= BigInt(0) || decodedQuoteUsdt <= BigInt(0)) {
+      throw new Error('Security refusal: 2-hop swap decoded non-positive base or quote total');
+    }
+
+    const effectivePrice = Number(decodedQuoteUsdt) / Number(decodedBaseBnb);
+    if (hasLimit) {
+      if (side === 'BUY' && effectivePrice > limitPrice * 1.01) {
+        throw new Error(
+          `Security refusal: 2-hop BUY effective price (${effectivePrice}) exceeds user limitPrice (${limitPrice})`
+        );
+      }
+      if (side === 'SELL' && effectivePrice < limitPrice * 0.99) {
+        throw new Error(
+          `Security refusal: 2-hop SELL effective price (${effectivePrice}) is below user limitPrice (${limitPrice})`
+        );
+      }
+    }
+
+    if (summary) {
+      if (summary.sweepBaseAtomic !== undefined && summary.sweepBaseAtomic !== null && /^\d+$/.test(String(summary.sweepBaseAtomic))) {
+        const expBase = BigInt(String(summary.sweepBaseAtomic));
+        const diff = decodedBaseBnb > expBase ? decodedBaseBnb - expBase : expBase - decodedBaseBnb;
+        const slack = expBase / BigInt(100) + BigInt(10);
+        if (diff > slack) {
+          throw new Error(
+            `Security refusal: 2-hop signed base sum (${decodedBaseBnb.toString()}) disagrees with summary.sweepBaseAtomic (${expBase.toString()})`
+          );
+        }
+      }
+      if (summary.sweepQuoteAtomic !== undefined && summary.sweepQuoteAtomic !== null && /^\d+$/.test(String(summary.sweepQuoteAtomic))) {
+        const expQuote = BigInt(String(summary.sweepQuoteAtomic));
+        const diff = decodedQuoteUsdt > expQuote ? decodedQuoteUsdt - expQuote : expQuote - decodedQuoteUsdt;
+        const slack = expQuote / BigInt(100) + BigInt(10);
+        if (diff > slack) {
+          throw new Error(
+            `Security refusal: 2-hop signed quote sum (${decodedQuoteUsdt.toString()}) disagrees with summary.sweepQuoteAtomic (${expQuote.toString()})`
+          );
+        }
+      }
+    }
+    return;
+  }
+
+  // Cross-check decoded 1-hop leg sums against quote.summary so a tampered/buggy summary cannot hide real leg cost!
+  if (summary) {
     if (summary.sweepBaseAtomic !== undefined && summary.sweepBaseAtomic !== null && /^\d+$/.test(String(summary.sweepBaseAtomic))) {
       const expBase = BigInt(String(summary.sweepBaseAtomic));
       const diff = totalSweepXpx > expBase ? totalSweepXpx - expBase : expBase - totalSweepXpx;
@@ -343,19 +501,18 @@ function assertTxPlanEconomicBounds(txPlan: L1TxPlan, bounds: L1TradeEconomicBou
 
 /**
  * Build and locally sign an unsigned L1 Exchange `txPlan` with the user's Main Wallet Account.
- * F-01 + Hunt #6 H-1: Enforces strict local network, generationHash, maxFee, UI fee, AND trade economics checks before signing!
+ * F-01 + Hunt #6 H-1 (rc-3): Enforces mandatory intent, local network, generationHash, maxFee,
+ * UI fee, AND 1-hop / 2-hop trade economics checks before signing!
  */
 export function buildAndSignL1TxPlan(
   signer: Account,
   txPlan: L1TxPlan,
-  economicBounds?: L1TradeEconomicBounds | null
+  economicBounds: L1SignIntentBounds
 ): SignedTransaction {
   if (!txPlan || !Array.isArray(txPlan.transactions) || txPlan.transactions.length === 0) {
     throw new Error('Empty L1 transaction plan');
   }
-  if (economicBounds) {
-    assertTxPlanEconomicBounds(txPlan, economicBounds);
-  }
+  assertTxPlanEconomicBounds(txPlan, economicBounds);
   const netType = txPlan.networkType as NetworkType;
   const signerNetType = signer.address.networkType as number;
   if (Number(netType) !== signerNetType) {
