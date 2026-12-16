@@ -41,6 +41,9 @@ assert.ok(viewSrc.includes('pair: pairParam'), 'ViewClobExchange must pass pair:
 assert.ok(viewSrc.includes('requestedBaseAtomic: requestedBaseAtomicStr'), 'Hunt #11 C-2: ViewClobExchange must pass client-derived requestedBaseAtomic');
 assert.ok(viewSrc.includes('limitPrice: currentExecPrice,'), 'Hunt #11 C-2: ViewClobExchange must pass currentExecPrice slippage/limit bound on all trades');
 assert.ok(!viewSrc.includes("limitPrice: l1OrderType === 'MARKET' ? null : currentExecPrice,\n        is2Hop"), 'Hunt #11 C-2: must not pass limitPrice: null to buildAndSignL1TxPlan');
+assert.ok(viewSrc.includes('confirmFatFinger: Boolean(confirmFatFinger)'), 'Hunt #14 M-1: ViewClobExchange must send confirmFatFinger in quote body');
+assert.ok(viewSrc.includes("quote.code === 'FAT_FINGER_BLOCKED'"), 'Hunt #14 M-1: ViewClobExchange must handle server FAT_FINGER_BLOCKED via modal confirmation');
+assert.ok(viewSrc.includes('expectedUiFeeAtomic:'), 'Hunt #15 L-1: ViewClobExchange must pass expectedUiFeeAtomic to buildAndSignL1TxPlan');
 assert.ok(!viewSrc.includes('Math.max(1, Math.round(raw))'), 'Hunt #11 M-1: @blur must not silently floor 0.1 XPX up 10x to 1 XPX');
 
 const bridgeModalSrc = fs.readFileSync(path.join(ROOT, 'src/modules/services/submodule/clob/components/BscBridgeModal.vue'), 'utf8');
@@ -758,7 +761,83 @@ try {
     /Security refusal: server BSC Factory address \(empty\) disagrees with pinned DepositForwarderFactory/
   );
 
-  console.log('✅ Hunt #6..#11 (rc-5) zero-trust frontend tests passed!');
+  // (k) Hunt #15 L-1 & Hunt #11 Info (rc-6): 1-hop TRANSFER_UI_FEE proportional + quoted cap, and CANCEL mosaic equality!
+  const hiddenFee1HopPlan = {
+    networkType: 168,
+    generationHash: GEN_HASH,
+    maxFeeAtomic: '200000',
+    transactions: [
+      {
+        kind: 'EXCHANGE_OFFER',
+        offers: [{ mosaicId: USDT_ID, mosaicAmount: '450', cost: '1000000', type: 1, ownerPublicKey: makerPub }],
+      },
+      {
+        kind: 'TRANSFER_UI_FEE',
+        recipientAddress: 'VB3QOFNGGL7DENKPBW2RO3OVIXLOVLQ5F5WLG4XE',
+        mosaicId: XPX_ID,
+        amountAtomic: '10000000', // 10 XPX hidden fee on a 1 XPX trade!
+      },
+    ],
+  };
+  assert.throws(
+    () =>
+      mod.buildAndSignL1TxPlan(signer, hiddenFee1HopPlan, {
+        intent: 'TRADE',
+        pair: 'xpx_usdt',
+        side: 'BUY',
+        orderType: 'LIMIT',
+        limitPrice: 0.00045,
+        requestedBaseAtomic: '1000000',
+        is2Hop: false,
+        summary: { sweepBaseAtomic: '1000000', sweepQuoteAtomic: '450' },
+      }),
+    /Security refusal: 1-hop TRANSFER_UI_FEE \(10000000\) exceeds 1% proportional cap/
+  );
+  // Even a tiny 0.001 XPX fee MUST be refused if expectedUiFeeAtomic is '0' (quote.uiFee was null)!
+  const tinyUnquotedFeePlan = {
+    ...hiddenFee1HopPlan,
+    transactions: [
+      hiddenFee1HopPlan.transactions[0],
+      { ...hiddenFee1HopPlan.transactions[1], amountAtomic: '1000' },
+    ],
+  };
+  assert.throws(
+    () =>
+      mod.buildAndSignL1TxPlan(signer, tinyUnquotedFeePlan, {
+        intent: 'TRADE',
+        pair: 'xpx_usdt',
+        side: 'BUY',
+        orderType: 'LIMIT',
+        limitPrice: 0.00045,
+        requestedBaseAtomic: '1000000',
+        is2Hop: false,
+        expectedUiFeeAtomic: '0',
+        summary: { sweepBaseAtomic: '1000000', sweepQuoteAtomic: '450' },
+      }),
+    /Security refusal: 1-hop TRANSFER_UI_FEE \(1000\) exceeds quoted uiFee \(0\)/
+  );
+  // CANCEL intent with mismatched expectedMosaicId vs pair MUST throw!
+  assert.throws(
+    () =>
+      mod.buildAndSignL1TxPlan(
+        signer,
+        {
+          networkType: 168,
+          generationHash: GEN_HASH,
+          maxFeeAtomic: '150000',
+          transactions: [{ kind: 'REMOVE_EXCHANGE_OFFER', offers: [{ mosaicId: BNB_ID, offerType: 0 }] }],
+        },
+        {
+          intent: 'CANCEL',
+          pair: 'xpx_usdt',
+          side: 'BUY',
+          expectedMosaicId: BNB_ID,
+        }
+      ),
+    /Security refusal: CANCEL expectedMosaicId .* disagrees with canonical pair mosaic/
+  );
+
+  console.log('✅ Hunt #6..#15 (rc-6) zero-trust frontend tests passed!');
 } finally {
   fs.rmSync(outDir, { recursive: true, force: true });
 }

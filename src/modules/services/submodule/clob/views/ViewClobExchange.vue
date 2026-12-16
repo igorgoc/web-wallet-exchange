@@ -1359,37 +1359,38 @@
     </div>
 
     <!-- Price Confirmation Modal -->
-    <div v-if="showFatFingerModal" class="modal-overlay" style="z-index: 10050" @click.self="showFatFingerModal = false">
+    <div v-if="showFatFingerModal" class="modal-overlay" style="z-index: 10050" @click.self="closeFatFingerModal">
       <div class="modal-card">
         <div class="modal-header">
           <div class="modal-title">
             <h3>Confirm Order Price</h3>
           </div>
-          <button class="modal-close-btn" @click="showFatFingerModal = false">✕</button>
+          <button class="modal-close-btn" @click="closeFatFingerModal">✕</button>
         </div>
         <div class="modal-body">
           <p class="text-sm text-slate-200 mb-3">
-            Your <strong>{{ orderSide.toUpperCase() }} {{ selectedPair }}</strong> limit price of
-            <strong class="font-mono text-amber-300">{{ formatCleanPrice(orderPrice) }} {{ quoteSymbol }}</strong>
-            is <strong class="text-rose-400">{{ fatFingerCheck.worsePct }}% {{ orderSide === 'buy' ? 'above' : 'below' }}</strong> the
-            {{ fatFingerCheck.referenceLabel.toLowerCase() }}:
+            Your <strong>{{ orderSide.toUpperCase() }} {{ selectedPair }}</strong>
+            {{ orderType === 'Market' ? 'estimated fill price' : 'limit price' }} of
+            <strong class="font-mono text-amber-300">{{ formatCleanPrice(activeFatFingerView.orderPrice) }} {{ quoteSymbol }}</strong>
+            is <strong class="text-rose-400">{{ activeFatFingerView.worsePct }}% {{ orderSide === 'buy' ? 'above' : 'below' }}</strong> the
+            {{ activeFatFingerView.referenceLabel.toLowerCase() }}:
           </p>
           <div class="summary-box mb-3 text-xs">
-            <div v-if="fatFingerCheck.bookMidPrice > 0" class="summary-row flex justify-between">
+            <div v-if="activeFatFingerView.bookMidPrice > 0" class="summary-row flex justify-between">
               <span class="text-slate-400">Order Book Mid</span>
-              <span class="font-mono text-slate-200 font-semibold">{{ formatCleanPrice(fatFingerCheck.bookMidPrice) }} {{ quoteSymbol }}</span>
+              <span class="font-mono text-slate-200 font-semibold">{{ formatCleanPrice(activeFatFingerView.bookMidPrice) }} {{ quoteSymbol }}</span>
             </div>
-            <div v-if="fatFingerCheck.oracleFairPrice > 0" class="summary-row flex justify-between">
+            <div v-if="activeFatFingerView.oracleFairPrice > 0" class="summary-row flex justify-between">
               <span class="text-slate-400">Index Price</span>
-              <span class="font-mono text-slate-200 font-semibold">{{ formatCleanPrice(fatFingerCheck.oracleFairPrice) }} {{ quoteSymbol }}</span>
+              <span class="font-mono text-slate-200 font-semibold">{{ formatCleanPrice(activeFatFingerView.oracleFairPrice) }} {{ quoteSymbol }}</span>
             </div>
             <div class="summary-row flex justify-between">
-              <span class="text-slate-400">Your Limit Price</span>
-              <span class="font-mono text-amber-300 font-semibold">{{ formatCleanPrice(orderPrice) }} {{ quoteSymbol }}</span>
+              <span class="text-slate-400">{{ orderType === 'Market' ? 'Estimated Price' : 'Your Limit Price' }}</span>
+              <span class="font-mono text-amber-300 font-semibold">{{ formatCleanPrice(activeFatFingerView.orderPrice) }} {{ quoteSymbol }}</span>
             </div>
             <div class="summary-row flex justify-between">
               <span class="text-slate-400">Difference</span>
-              <span class="font-mono text-rose-400 font-semibold">{{ fatFingerCheck.worsePct }}%</span>
+              <span class="font-mono text-rose-400 font-semibold">{{ activeFatFingerView.worsePct }}%</span>
             </div>
           </div>
           <p class="text-xs text-slate-400">
@@ -1397,7 +1398,7 @@
           </p>
         </div>
         <div class="modal-footer">
-          <button class="btn-cancel" @click="showFatFingerModal = false">Edit Price</button>
+          <button class="btn-cancel" @click="closeFatFingerModal">Edit Price</button>
           <button class="btn-confirm-deposit" style="background: #d97706;" @click="confirmFatFingerAndSubmit">
             Place Order Anyway
           </button>
@@ -3166,9 +3167,33 @@ function unlockTradingSession() {
 const fatFingerPendingSnapshot = ref<{
   pair: string;
   side: string;
+  orderType: string;
   price: number;
+  execPrice: number;
   amount: string | number;
 } | null>(null);
+const serverFatFingerBlock = ref<{
+  worsePct: number;
+  bookMidPrice: number;
+  oracleFairPrice: number;
+  referenceLabel: string;
+  orderPrice: number;
+} | null>(null);
+const activeFatFingerView = computed(() => {
+  if (serverFatFingerBlock.value) return serverFatFingerBlock.value;
+  return {
+    worsePct: fatFingerCheck.value.worsePct,
+    bookMidPrice: fatFingerCheck.value.bookMidPrice,
+    oracleFairPrice: fatFingerCheck.value.oracleFairPrice,
+    referenceLabel: fatFingerCheck.value.referenceLabel,
+    orderPrice: Number(orderPrice.value || 0),
+  };
+});
+function closeFatFingerModal() {
+  showFatFingerModal.value = false;
+  fatFingerPendingSnapshot.value = null;
+  serverFatFingerBlock.value = null;
+}
 const cancellingOrderIds = new Set<string>();
 
 async function handleTradeButtonClick() {
@@ -3206,39 +3231,55 @@ async function handleTradeButtonClick() {
 
   // Pillar 1: 2-of-3 BFT Fair-Price Fat-Finger Guard Confirmation Modal (>5% worse than BFT Fair Price)
   if (fatFingerCheck.value.isFatFinger) {
+    serverFatFingerBlock.value = null;
     fatFingerPendingSnapshot.value = {
       pair: selectedPair.value,
       side: orderSide.value,
+      orderType: orderType.value,
       price: Number(orderPrice.value),
+      execPrice: Number(orderPrice.value),
       amount: orderAmount.value,
     };
     showFatFingerModal.value = true;
     return;
   }
 
-  await submitOrder();
+  await submitOrder(false);
 }
 
 async function confirmFatFingerAndSubmit() {
   showFatFingerModal.value = false;
   const snap = fatFingerPendingSnapshot.value;
   fatFingerPendingSnapshot.value = null;
+  serverFatFingerBlock.value = null;
   if (
-    snap &&
-    (snap.pair !== selectedPair.value ||
-      snap.side !== orderSide.value ||
-      snap.price !== Number(orderPrice.value) ||
-      String(snap.amount) !== String(orderAmount.value))
+    !snap ||
+    snap.pair !== selectedPair.value ||
+    snap.side !== orderSide.value ||
+    snap.orderType !== orderType.value ||
+    (snap.orderType === 'Limit' && snap.price !== Number(orderPrice.value)) ||
+    String(snap.amount) !== String(orderAmount.value)
   ) {
     showToast('Order Changed', 'Order parameters changed while confirming. Please review and submit again.', 'warning', 4500);
     return;
   }
+  // For Market orders, fail closed if the live book moved >5% worse while the modal was open
+  if (snap.orderType === 'Market' && snap.execPrice > 0) {
+    const liveRef = snap.side === 'buy' ? Number(bestAskPrice.value || 0) : Number(bestBidPrice.value || 0);
+    if (liveRef > 0) {
+      const movedWorse = snap.side === 'buy' ? liveRef > snap.execPrice * 1.05 : liveRef < snap.execPrice * 0.95;
+      if (movedWorse) {
+        showToast('Market Moved', 'Live order book price moved worse while confirming. Please review and submit again.', 'warning', 5000);
+        return;
+      }
+    }
+  }
   if (isSubmitting.value || isInsufficientTotalBalance.value) return;
-  await submitOrder();
+  await submitOrder(true);
 }
 
 // Live Order Submission to Sirius Native L1 Exchange (with 2-Hop Atomic & Pillar 3 Gasless 0-XPX Auto-Routing)
-async function submitOrder() {
+async function submitOrder(confirmFatFinger = false) {
   if (isSubmitting.value) return;
   const tick = isTwoHopPair.value ? 0.01 : (isBnbPair.value ? 0.0000000001 : 0.000001);
   const fallbackMid = currentPrice.value || (isTwoHopPair.value ? (bftOracle.value?.markPrice || 575.0) : (isBnbPair.value ? (pancakeOracle.value?.priceBnb || 0.00000014) : (pancakeOracle.value?.priceUsdt || 0.000076)));
@@ -3429,9 +3470,38 @@ async function submitOrder() {
           limitPrice: l1OrderType === 'MARKET' ? null : currentExecPrice,
           takerPublicKey: signer.publicKey,
           replaceExisting: true,
+          confirmFatFinger: Boolean(confirmFatFinger),
         }),
       });
       const quote = await quoteRes.json();
+      if (!quote.ok && quote.code === 'FAT_FINGER_BLOCKED' && !confirmFatFinger) {
+        const ff = quote.fatFinger || {};
+        const oracleFair = Number(quote.bftOracle?.markPrice || ff.fairPrice || bftOracle.value?.markPrice || 0);
+        const liveMid = (bids.value.length > 0 && asks.value.length > 0)
+          ? (bids.value[0].price + asks.value[0].price) / 2
+          : Number(bftOracle.value?.l1MidPrice || 0);
+        const serverWorsePct = Number(
+          Math.abs(Number(ff.worsePct ?? ff.deviationPct ?? ff.diffPct ?? 0)).toFixed(2)
+        );
+        const checkedPrice = Number(quote.checkedPrice || ff.limitPrice || currentExecPrice);
+        serverFatFingerBlock.value = {
+          worsePct: serverWorsePct,
+          bookMidPrice: liveMid,
+          oracleFairPrice: oracleFair,
+          referenceLabel: String(ff.referenceLabel || 'Index Price (BFT Oracle)'),
+          orderPrice: checkedPrice,
+        };
+        fatFingerPendingSnapshot.value = {
+          pair: selectedPair.value,
+          side: orderSide.value,
+          orderType: orderType.value,
+          price: Number(orderPrice.value),
+          execPrice: checkedPrice,
+          amount: orderAmount.value,
+        };
+        showFatFingerModal.value = true;
+        return;
+      }
       if (!quote.ok || !quote.txPlan || !Array.isArray(quote.txPlan.transactions) || quote.txPlan.transactions.length === 0) {
         const msg = quote.error || (Array.isArray(quote.warnings) && quote.warnings[0]) || 'Could not prepare order.';
         showToast('Order Rejected', msg, 'warning', 7000);
@@ -3468,6 +3538,7 @@ async function submitOrder() {
         requestedBaseAtomic: requestedBaseAtomicStr,
         is2Hop: expectedIs2Hop,
         allowReplace: l1OrderType !== 'MARKET' && !expectedIs2Hop,
+        expectedUiFeeAtomic: String(quote.uiFee?.amountAtomic ?? '0'),
         summary: quote.summary || null,
       });
       const annRes = await announceSignedL1Tx(clobApiBase.value, signedTx, pairParam);
