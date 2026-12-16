@@ -262,6 +262,7 @@ export interface L1TradeEconomicBounds {
   expectedMosaicId?: string | null;
   expectedHop1MosaicId?: string | null;
   expectedHop2MosaicId?: string | null;
+  expectedUiFeeAtomic?: string | number | bigint | null;
   summary?: {
     sweepBaseAtomic?: string | number;
     sweepQuoteAtomic?: string | number;
@@ -330,8 +331,11 @@ function assertTxPlanEconomicBounds(txPlan: L1TxPlan, bounds: L1SignIntentBounds
   // Strict CANCEL intent: ONLY REMOVE_EXCHANGE_OFFER descriptors allowed — zero trades, adds, or transfers!
   if (bounds.intent === 'CANCEL') {
     let expMosaic = bounds.expectedMosaicId ? String(bounds.expectedMosaicId).replace(/^0x/i, '').trim().toUpperCase() : '';
-    if (!expMosaic && bounds.pair) {
+    if (bounds.pair) {
       const resolved = resolveCanonicalPairMosaics(bounds.pair, signerNetType);
+      if (expMosaic && expMosaic !== resolved.quoteMosaicId) {
+        throw new Error(`Security refusal: CANCEL expectedMosaicId (${expMosaic}) disagrees with canonical pair mosaic (${resolved.quoteMosaicId})`);
+      }
       expMosaic = resolved.quoteMosaicId;
     }
     if (!/^[0-9A-F]{16}$/.test(expMosaic)) {
@@ -637,6 +641,30 @@ function assertTxPlanEconomicBounds(txPlan: L1TxPlan, bounds: L1SignIntentBounds
         `Security refusal: 2-hop bridge XPX deficit (hop1XpxReceived=${hop1XpxReceived.toString()} < hop2XpxSpent+fee=${(hop2XpxSpent + totalUiFeeXpx).toString()})`
       );
     }
+    if (totalUiFeeXpx > BigInt(0)) {
+      const roundingAllowance2Hop = hop1XpxReceived >= BigInt(5_000_000) ? BigInt(1_000_000) : BigInt(0);
+      const max2HopProportionalUiFee = (hop1XpxReceived * BigInt(100)) / BigInt(10_000) + roundingAllowance2Hop;
+      if (totalUiFeeXpx > max2HopProportionalUiFee || totalUiFeeXpx > CLIENT_MAX_UI_FEE_ATOMIC) {
+        throw new Error(
+          `Security refusal: 2-hop TRANSFER_UI_FEE (${totalUiFeeXpx.toString()}) exceeds 1% proportional cap (${max2HopProportionalUiFee.toString()}) for swap size`
+        );
+      }
+    }
+    if (bounds.expectedUiFeeAtomic !== undefined && bounds.expectedUiFeeAtomic !== null) {
+      const expFeeStr =
+        typeof bounds.expectedUiFeeAtomic === 'bigint'
+          ? bounds.expectedUiFeeAtomic.toString()
+          : String(bounds.expectedUiFeeAtomic).trim();
+      if (!/^\d+$/.test(expFeeStr)) {
+        throw new Error(`Security refusal: malformed expectedUiFeeAtomic (${expFeeStr})`);
+      }
+      const expFeeBi = BigInt(expFeeStr);
+      if (totalUiFeeXpx > expFeeBi) {
+        throw new Error(
+          `Security refusal: 2-hop TRANSFER_UI_FEE (${totalUiFeeXpx.toString()}) exceeds quoted uiFee (${expFeeBi.toString()})`
+        );
+      }
+    }
 
     // BUY BNB: Hop 1 spends USDT -> XPX, Hop 2 spends XPX -> receives BNB
     // SELL BNB: Hop 1 spends BNB -> XPX, Hop 2 spends XPX -> receives USDT
@@ -688,7 +716,7 @@ function assertTxPlanEconomicBounds(txPlan: L1TxPlan, bounds: L1SignIntentBounds
     return;
   }
 
-  // Hunt #11 C-2: Enforce user-entered requestedBaseAtomic cap on 1-hop trades (+0.5 XPX whole-XPX remainder rounding slack)
+  // Hunt #11 C-2 + Hunt #15 L-1: Enforce user-entered requestedBaseAtomic cap AND proportional/quoted UI fee ceiling on 1-hop trades!
   const totalSignedBase = totalSweepXpx + totalAddXpx;
   if (totalSignedBase <= BigInt(0)) {
     throw new Error('Security refusal: 1-hop TRADE plan signed zero base XPX');
@@ -697,6 +725,32 @@ function assertTxPlanEconomicBounds(txPlan: L1TxPlan, bounds: L1SignIntentBounds
     throw new Error(
       `Security refusal: 1-hop signed base XPX (${totalSignedBase.toString()}) exceeds user requestedBaseAtomic (${reqBaseBi.toString()})`
     );
+  }
+  if (totalUiFeeXpx > BigInt(0)) {
+    // Hard proportional ceiling: UI fee on a 1-hop XPX trade can NEVER exceed 1% of requestedBaseAtomic
+    // (+1 XPX whole-XPX ceiling allowance only on trades >= 5 XPX, always capped at CLIENT_MAX_UI_FEE_ATOMIC)
+    const roundingAllowance = reqBaseBi >= BigInt(5_000_000) ? BigInt(1_000_000) : BigInt(0);
+    const maxProportionalUiFee = (reqBaseBi * BigInt(100)) / BigInt(10_000) + roundingAllowance;
+    if (totalUiFeeXpx > maxProportionalUiFee || totalUiFeeXpx > CLIENT_MAX_UI_FEE_ATOMIC) {
+      throw new Error(
+        `Security refusal: 1-hop TRANSFER_UI_FEE (${totalUiFeeXpx.toString()}) exceeds 1% proportional cap (${maxProportionalUiFee.toString()}) for trade size ${reqBaseBi.toString()}`
+      );
+    }
+    if (bounds.expectedUiFeeAtomic !== undefined && bounds.expectedUiFeeAtomic !== null) {
+      const expFeeStr =
+        typeof bounds.expectedUiFeeAtomic === 'bigint'
+          ? bounds.expectedUiFeeAtomic.toString()
+          : String(bounds.expectedUiFeeAtomic).trim();
+      if (!/^\d+$/.test(expFeeStr)) {
+        throw new Error(`Security refusal: malformed expectedUiFeeAtomic (${expFeeStr})`);
+      }
+      const expFeeBi = BigInt(expFeeStr);
+      if (totalUiFeeXpx > expFeeBi) {
+        throw new Error(
+          `Security refusal: 1-hop TRANSFER_UI_FEE (${totalUiFeeXpx.toString()}) exceeds quoted uiFee (${expFeeBi.toString()})`
+        );
+      }
+    }
   }
 
   // Cross-check decoded 1-hop leg sums against quote.summary so a tampered/buggy summary cannot hide real leg cost!
