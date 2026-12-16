@@ -1092,9 +1092,11 @@ function claimWithdrawFromRow(row: any) {
 
 watch(
   () => [props.visible, props.siriusAddress] as const,
-  ([isOpen], [prevOpen, prevAddr] = [false, '']) => {
+  ([isOpen, currAddr], prev) => {
+    const prevOpen = prev ? prev[0] : false;
+    const prevAddr = prev ? prev[1] : '';
     if (isOpen) {
-      if (!prevOpen || props.siriusAddress !== prevAddr) {
+      if (!prevOpen || currAddr !== prevAddr) {
         loadBridgeData();
       }
     } else {
