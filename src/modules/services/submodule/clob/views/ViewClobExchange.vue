@@ -1662,11 +1662,12 @@ async function executeSiriusBridgeTransfer(
     networkType?: number;
     generationHash?: string;
   },
-  expected?: {
+  expected: {
+    token: 'USDT' | 'BNB';
+    amountAtomic: string;
+    bscRecipient: string;
     recipientAddress?: string;
     mosaicId?: string;
-    amountAtomic?: string;
-    bscRecipient?: string;
   }
 ): Promise<{ txHash: string }> {
   let signer = getSignerAccount();
@@ -1687,9 +1688,7 @@ async function executeSiriusBridgeTransfer(
   }
   const signed = signBridgeWithdrawTransfer(signer, instruction, expected);
   const txHash = String(signed.hash || '').toUpperCase();
-  const isBnbMosaic =
-    Boolean(runtimeBnbMosaicId.value) &&
-    String(instruction.mosaicId || '').replace(/^0x/i, '').toUpperCase() === runtimeBnbMosaicId.value.toUpperCase();
+  const isBnbMosaic = String(expected.token || '').trim().toUpperCase() === 'BNB';
   const res = await announceSignedL1Tx(clobApiBase.value, signed, isBnbMosaic ? 'xpx_bnb' : 'xpx_usdt');
   if (!res || !res.ok) {
     throw new Error(res?.error || 'Sirius node rejected the bridge withdrawal transaction.');
@@ -1918,9 +1917,12 @@ function roundUpWholeXpx(val: number): number {
 
 function normalizeOrderAmountInput() {
   if (isTwoHopPair.value) return;
-  const raw = Number(orderAmount.value);
-  if (!Number.isFinite(raw) || raw <= 0) return;
-  const rounded = Math.max(1, Math.round(raw));
+  const rawStr = String(orderAmount.value ?? '').trim();
+  if (!rawStr) return;
+  const raw = Number(rawStr);
+  // Hunt #11 M-1: Never silently floor sub-1 XPX (e.g. 0.1 -> 1.0 XPX = 10x!) on blur; validate explicitly on submit.
+  if (!Number.isFinite(raw) || raw < 1) return;
+  const rounded = Math.round(raw);
   if (rounded !== raw) orderAmount.value = rounded;
 }
 
@@ -3251,11 +3253,29 @@ async function submitOrder() {
   if (orderType.value === 'Limit') {
     orderPrice.value = currentExecPrice;
   }
-  // Enforce whole integer XPX on XPX/USDT & XPX/BNB; keep decimals on BNB/USDT
+  const rawInputAmount = Number(orderAmount.value);
+  if (!Number.isFinite(rawInputAmount) || rawInputAmount <= 0) {
+    showToast('Invalid Amount', 'Please enter a valid amount greater than zero.', 'warning');
+    return;
+  }
+  if (!isTwoHopPair.value) {
+    if (rawInputAmount < 1) {
+      showToast('Minimum Order Size', 'Minimum order size on XPX pairs is 1 whole XPX.', 'warning');
+      return;
+    }
+    if (Math.abs(rawInputAmount - Math.round(rawInputAmount)) > 1e-9) {
+      showToast('Whole XPX Required', 'XPX pairs trade in whole integer XPX units (e.g. 1, 10, 100 XPX).', 'warning');
+      return;
+    }
+  } else if (rawInputAmount < 0.001) {
+    showToast('Minimum Swap Size', 'Minimum BNB/USDT swap size is 0.001 BNB.', 'warning');
+    return;
+  }
+
   let currentExecAmount = isTwoHopPair.value
-    ? parseFloat(Number(orderAmount.value).toFixed(6))
-    : Math.max(0, Math.round(Number(orderAmount.value)));
-  if (!isTwoHopPair.value && currentExecAmount > 0 && currentExecAmount !== Number(orderAmount.value)) {
+    ? parseFloat(rawInputAmount.toFixed(6))
+    : Math.round(rawInputAmount);
+  if (!isTwoHopPair.value && currentExecAmount > 0 && currentExecAmount !== rawInputAmount) {
     orderAmount.value = currentExecAmount;
   }
 
@@ -3263,9 +3283,21 @@ async function submitOrder() {
   if (orderType.value === 'Market' && orderSide.value === 'buy') {
     const availQuote = isBnbPair.value ? totalAvailableBnb.value : totalAvailableUsdt.value;
     if (currentExecPrice * currentExecAmount > availQuote && availQuote > 0) {
-      currentExecAmount = isTwoHopPair.value
-        ? parseFloat(Math.max(0.0001, availQuote / currentExecPrice).toFixed(6))
-        : Math.max(1, Math.floor(availQuote / currentExecPrice));
+      if (isTwoHopPair.value) {
+        const affordableBnb = parseFloat((availQuote / currentExecPrice).toFixed(6));
+        if (affordableBnb < 0.001) {
+          showToast('Insufficient Balance', 'Available balance is below the 0.001 BNB minimum swap size.', 'warning');
+          return;
+        }
+        currentExecAmount = affordableBnb;
+      } else {
+        const affordableXpx = Math.floor(availQuote / currentExecPrice);
+        if (affordableXpx < 1) {
+          showToast('Insufficient Balance', 'Available balance is below the 1 XPX minimum order size.', 'warning');
+          return;
+        }
+        currentExecAmount = affordableXpx;
+      }
       orderAmount.value = currentExecAmount;
     }
   }
@@ -3274,8 +3306,8 @@ async function submitOrder() {
     showToast('Invalid Amount', 'Please enter a valid amount greater than zero.', 'warning');
     return;
   }
-  if (orderType.value === 'Limit' && (!currentExecPrice || currentExecPrice <= 0)) {
-    showToast('Invalid Price', 'Please enter a valid limit price greater than zero.', 'warning');
+  if (!currentExecPrice || currentExecPrice <= 0) {
+    showToast('Invalid Price', 'Unable to determine a valid execution or slippage bound price.', 'warning');
     return;
   }
 
@@ -3306,6 +3338,10 @@ async function submitOrder() {
       const l1Side = orderSide.value === 'sell' ? 'SELL' : 'BUY';
       const l1OrderType = orderType.value === 'Market' ? 'MARKET' : 'LIMIT';
 
+      const requestedBaseAtomicStr = isTwoHopPair.value
+        ? BigInt(Math.round(currentExecAmount * 1_000_000)).toString()
+        : (BigInt(Math.round(currentExecAmount)) * BigInt(1_000_000)).toString();
+
       // Pillar 3: Automatic Gasless "0-XPX" First-Trade Sponsor path when user holds < 0.25 XPX and BUYS XPX!
       if (isGaslessEligible.value && l1Side === 'BUY') {
         const gRes = await fetch(`${clobApiBase.value}/api/l1-exchange/gasless/quote`, {
@@ -3334,17 +3370,16 @@ async function submitOrder() {
           showToast('Account Changed', 'Active wallet or network changed during quote — please submit again.', 'warning', 5000);
           return;
         }
-        const useSynced = runtimeMosaicsNetworkId.value === activeNetId;
-        const env = (typeof import.meta !== 'undefined' && (import.meta as any).env) || {};
-        const expectedQuoteMosaicId = pairParam === 'xpx_bnb'
-          ? ((useSynced && runtimeBnbMosaicId.value) || (activeNetId === 184 ? String(env.VITE_SIRIUS_MAINNET_BNB_MOSAIC_ID || '').trim().toUpperCase() : '3CC1D3CE7447B6F9'))
-          : ((useSynced && runtimeUsdtMosaicId.value) || (activeNetId === 184 ? String(env.VITE_SIRIUS_MAINNET_USDT_MOSAIC_ID || '').trim().toUpperCase() : '4430AEFEF7E15D0C'));
         const userCosig = cosignGaslessL1Aggregate(
           signer,
           gQuote.aggregatePayloadToCosign,
           gQuote.generationHash,
           gQuote.sponsorAddress,
-          expectedQuoteMosaicId || null
+          {
+            pair: pairParam,
+            maxPrice: currentExecPrice,
+            requestedBaseAtomic: requestedBaseAtomicStr,
+          }
         );
         const subRes = await submitGaslessL1Trade(
           clobApiBase.value,
@@ -3429,9 +3464,10 @@ async function submitOrder() {
         pair: pairParam,
         side: l1Side as 'BUY' | 'SELL',
         orderType: l1OrderType as 'LIMIT' | 'MARKET',
-        limitPrice: l1OrderType === 'MARKET' ? null : currentExecPrice,
+        limitPrice: currentExecPrice,
+        requestedBaseAtomic: requestedBaseAtomicStr,
         is2Hop: expectedIs2Hop,
-        allowReplace: !expectedIs2Hop,
+        allowReplace: l1OrderType !== 'MARKET' && !expectedIs2Hop,
         summary: quote.summary || null,
       });
       const annRes = await announceSignedL1Tx(clobApiBase.value, signedTx, pairParam);
@@ -3604,6 +3640,8 @@ async function cancelOrder(
       const signedCancel = buildAndSignL1TxPlan(signer, plan.txPlan, {
         intent: 'CANCEL',
         pair: pairParam,
+        side: sideStr as 'BUY' | 'SELL',
+        expectedOfferType: sideStr === 'SELL' ? 1 : 0,
       });
       const annRes = await announceSignedL1Tx(clobApiBase.value, signedCancel, pairParam);
       if (annRes.ok) {
