@@ -384,6 +384,13 @@ import { ref, computed, watch, onUnmounted } from 'vue';
 import axios from 'axios';
 import { ethers } from 'ethers';
 import { validateSiriusDepositAddress } from '../siriusAddressValidation';
+import {
+  PINNED_VAULT_ABI,
+  computeCanonicalPersonalDepositAddress,
+  inferSiriusNetTypeFromAddress,
+  resolveCanonicalBridgePins,
+  verifyBridgeInfoAgainstPins,
+} from '../canonicalBridgePins';
 
 const props = defineProps<{
   visible: boolean;
@@ -400,11 +407,12 @@ const props = defineProps<{
       networkType?: number;
       generationHash?: string;
     },
-    expected?: {
+    expected: {
+      token: 'USDT' | 'BNB';
+      amountAtomic: string;
+      bscRecipient: string;
       recipientAddress?: string;
       mosaicId?: string;
-      amountAtomic?: string;
-      bscRecipient?: string;
     }
   ) => Promise<{ txHash: string }>;
 }>();
@@ -579,22 +587,55 @@ async function loadBridgeData() {
   const reqApiBase = props.apiBase;
   const reqSiriusAddr = props.siriusAddress;
   statusNotice.value = '';
+  let expectedNetType: 168 | 184 = 168;
+  try {
+    if (reqSiriusAddr) {
+      expectedNetType = inferSiriusNetTypeFromAddress(reqSiriusAddr);
+    }
+  } catch (e: any) {
+    bridgeInfo.value = null;
+    personalDeposit.value = null;
+    setNotice(e?.message || 'Invalid active Sirius wallet address.', 'error');
+    return;
+  }
+
   try {
     const infoRes = await axios.get(`${reqApiBase}/api/bridge/info`, { timeout: 6000 });
     if (!isBridgeModalAlive || reqSeq !== bridgeLoadSeq || props.apiBase !== reqApiBase) return;
+    if (!reqSiriusAddr && Number(infoRes.data?.sirius?.networkType) === 184) {
+      expectedNetType = 184;
+    }
+    // Hunt #11 C-1: Cross-verify /api/bridge/info against client-pinned bridge contracts & mosaics!
+    if (expectedNetType !== 184 || infoRes.data?.ready) {
+      verifyBridgeInfoAgainstPins(infoRes.data, expectedNetType);
+    }
     bridgeInfo.value = infoRes.data;
   } catch (err: any) {
     if (!isBridgeModalAlive || reqSeq !== bridgeLoadSeq) return;
-    setNotice(err?.response?.data?.error || 'Could not load bridge configuration.', 'error');
+    bridgeInfo.value = null;
+    personalDeposit.value = null;
+    setNotice(err?.response?.data?.error || err?.message || 'Could not load or verify bridge configuration.', 'error');
     return;
   }
 
   if (reqSiriusAddr) {
-    const expectedNetType = bridgeInfo.value?.sirius?.networkType ?? null;
     const addrCheck = validateSiriusDepositAddress(reqSiriusAddr, expectedNetType);
     if (!addrCheck.valid || !addrCheck.address) {
       personalDeposit.value = null;
       setNotice(addrCheck.error || 'Invalid Sirius deposit address checksum.', 'error');
+      return;
+    }
+    if (expectedNetType === 184 && !bridgeInfo.value?.ready) {
+      personalDeposit.value = null;
+      fetchTransfers();
+      return;
+    }
+    let pinnedCreate2DepositAddr = '';
+    try {
+      pinnedCreate2DepositAddr = computeCanonicalPersonalDepositAddress(addrCheck.address, expectedNetType);
+    } catch (pinErr: any) {
+      personalDeposit.value = null;
+      setNotice(pinErr?.message || 'Unable to verify canonical bridge deposit address locally.', 'error');
       return;
     }
     try {
@@ -603,7 +644,19 @@ async function loadBridgeData() {
         timeout: 6000,
       });
       if (!isBridgeModalAlive || reqSeq !== bridgeLoadSeq || props.siriusAddress !== reqSiriusAddr) return;
-      personalDeposit.value = depRes.data;
+      const srvDepositAddr = String(depRes.data?.depositAddress || '').trim();
+      if (!srvDepositAddr || srvDepositAddr.toLowerCase() !== pinnedCreate2DepositAddr.toLowerCase()) {
+        personalDeposit.value = null;
+        setNotice(
+          'Security refusal: server personal deposit address did not match locally derived CREATE2 forwarder address.',
+          'error'
+        );
+        return;
+      }
+      personalDeposit.value = {
+        ...depRes.data,
+        depositAddress: pinnedCreate2DepositAddr,
+      };
     } catch (_) {
       if (!isBridgeModalAlive || reqSeq !== bridgeLoadSeq || props.siriusAddress !== reqSiriusAddr) return;
       personalDeposit.value = null;
@@ -713,10 +766,10 @@ async function verifyManualDeposit() {
   }
 }
 
-async function ensureMetaMaskOnBsc(): Promise<ethers.Signer> {
+async function ensureMetaMaskOnBsc(pinnedChainId?: number): Promise<ethers.Signer> {
   const eth = (window as any).ethereum;
   if (!eth) throw new Error('MetaMask is not installed. Use Direct Address mode instead.');
-  const targetChainId = Number(bridgeInfo.value?.bsc?.chainId);
+  const targetChainId = Number(pinnedChainId ?? bridgeInfo.value?.bsc?.chainId);
   if (targetChainId !== 56 && targetChainId !== 97) {
     throw new Error('Bridge network configuration is still loading — please refresh and try again.');
   }
@@ -741,8 +794,15 @@ async function depositViaMetaMask() {
   if (depositingMetaMask.value) return;
   if (!bridgeInfo.value?.bsc?.vaultAddress || !props.siriusAddress) return;
   const reqSiriusAddr = props.siriusAddress;
-  const expectedNetType = bridgeInfo.value?.sirius?.networkType ?? null;
-  const addrCheck = validateSiriusDepositAddress(reqSiriusAddr, expectedNetType);
+  let pins: ReturnType<typeof resolveCanonicalBridgePins>;
+  try {
+    const activeNetType = inferSiriusNetTypeFromAddress(reqSiriusAddr);
+    pins = verifyBridgeInfoAgainstPins(bridgeInfo.value, activeNetType);
+  } catch (pinErr: any) {
+    setNotice(pinErr?.message || 'Security refusal: bridge configuration failed client pin verification.', 'error');
+    return;
+  }
+  const addrCheck = validateSiriusDepositAddress(reqSiriusAddr, pins.siriusNetworkType);
   if (!addrCheck.valid || !addrCheck.address) {
     setNotice(addrCheck.error || 'Invalid Sirius deposit address checksum — deposit refused.', 'error');
     return;
@@ -755,25 +815,24 @@ async function depositViaMetaMask() {
     const amountWei = parseQuantizedWei(depositAmount.value);
     if (amountWei <= BigInt(0)) throw new Error('Enter a valid deposit amount');
 
-    const signer = await ensureMetaMaskOnBsc();
+    const signer = await ensureMetaMaskOnBsc(pins.bscChainId);
     if (!isBridgeModalAlive || props.siriusAddress !== reqSiriusAddr || token.value !== reqToken) {
       throw new Error('Bridge modal state changed during MetaMask confirmation — please retry.');
     }
-    const vault = new ethers.Contract(bridgeInfo.value.bsc.vaultAddress, bridgeInfo.value.vaultAbi, signer);
+    const vault = new ethers.Contract(pins.bscVaultAddress, PINNED_VAULT_ABI, signer);
 
     let tx: any;
     if (reqToken === 'BNB') {
       tx = await vault.depositBNB(validatedSiriusAddr, { value: amountWei });
     } else {
-      const usdtAddr = activeTokenMeta.value?.bscTokenAddress;
-      if (!usdtAddr) throw new Error('USDT contract address unavailable');
+      const usdtAddr = pins.bscUsdtAddress;
       const erc20 = new ethers.Contract(
         usdtAddr,
         ['function approve(address spender, uint256 value) external returns (bool)'],
         signer
       );
       setNotice('Step 1/2: Approve exact USDT amount in MetaMask...', 'info');
-      const appTx = await erc20.approve(bridgeInfo.value.bsc.vaultAddress, amountWei);
+      const appTx = await erc20.approve(pins.bscVaultAddress, amountWei);
       const appRec = await appTx.wait();
       if (!appRec || appRec.status !== 1) throw new Error('USDT approval transaction failed on BSC');
       setNotice('Step 2/2: Confirm USDT deposit in MetaMask...', 'info');
@@ -842,18 +901,12 @@ async function submitSiriusWithdraw() {
     if (expectedAmountAtomic <= BigInt(0)) {
       throw new Error('Enter a valid withdrawal amount');
     }
-    const expectedMosaicId = String(activeTokenMeta.value?.siriusMosaicId || '').trim().toUpperCase();
-    const expectedBridgeAddr = String(
-      bridgeInfo.value?.sirius?.bridgeAddress || bridgeInfo.value?.siriusBridgeAddress || ''
-    )
-      .replace(/[- ]/g, '')
-      .trim()
-      .toUpperCase();
-    if (!expectedBridgeAddr || !expectedMosaicId) {
-      throw new Error('Bridge configuration is still loading — please retry in a moment.');
-    }
+    const activeNetType = inferSiriusNetTypeFromAddress(reqSiriusAddr);
+    const pins = verifyBridgeInfoAgainstPins(bridgeInfo.value, activeNetType);
+    const expectedMosaicId = reqToken === 'BNB' ? pins.bnbMosaicId : pins.usdtMosaicId;
     const expectedConstraints = {
-      recipientAddress: expectedBridgeAddr,
+      token: reqToken,
+      recipientAddress: pins.siriusBridgeAddress,
       mosaicId: expectedMosaicId,
       amountAtomic: expectedAmountAtomic.toString(),
       bscRecipient: recipient,
@@ -986,20 +1039,21 @@ async function submitSiriusWithdraw() {
 
 async function claimWithdrawOnBsc(proof: any) {
   if (claimingOnBsc.value) return;
-  if (!proof || !bridgeInfo.value?.vaultAbi || !bridgeInfo.value?.bsc?.vaultAddress) return;
+  if (!proof || !props.siriusAddress) return;
   claimingOnBsc.value = true;
   setNotice('');
   try {
-    const officialVault = String(bridgeInfo.value.bsc.vaultAddress).toLowerCase();
-    if (String(proof.vaultAddress || '').toLowerCase() !== officialVault) {
-      throw new Error('Proof vault address does not match official SiriusBridgeVault');
+    const activeNetType = inferSiriusNetTypeFromAddress(props.siriusAddress);
+    const pins = verifyBridgeInfoAgainstPins(bridgeInfo.value, activeNetType);
+    if (String(proof.vaultAddress || '').toLowerCase() !== pins.bscVaultAddress.toLowerCase()) {
+      throw new Error('Proof vault address does not match client-pinned official SiriusBridgeVault');
     }
     const nowSec = Math.floor(Date.now() / 1000);
     if (Number(proof.value?.deadline || 0) <= nowSec) {
       throw new Error('Validator proof has expired — click Refresh or re-verify to obtain a fresh signature.');
     }
-    const signer = await ensureMetaMaskOnBsc();
-    const vault = new ethers.Contract(bridgeInfo.value.bsc.vaultAddress, bridgeInfo.value.vaultAbi, signer);
+    const signer = await ensureMetaMaskOnBsc(pins.bscChainId);
+    const vault = new ethers.Contract(pins.bscVaultAddress, PINNED_VAULT_ABI, signer);
     const v = proof.value;
     const tx = await vault.withdraw(
       v.siriusTxHash,
@@ -1037,10 +1091,14 @@ function claimWithdrawFromRow(row: any) {
 }
 
 watch(
-  () => props.visible,
-  (isOpen) => {
+  () => [props.visible, props.siriusAddress] as const,
+  ([isOpen, currAddr], prev) => {
+    const prevOpen = prev ? prev[0] : false;
+    const prevAddr = prev ? prev[1] : '';
     if (isOpen) {
-      loadBridgeData();
+      if (!prevOpen || currAddr !== prevAddr) {
+        loadBridgeData();
+      }
     } else {
       withdrawPollSeq += 1;
       stopWithdrawClock();
