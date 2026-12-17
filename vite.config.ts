@@ -1,4 +1,5 @@
 import { fileURLToPath, URL } from "node:url";
+import fs from "node:fs";
 import VueI18nPlugin from "@intlify/unplugin-vue-i18n/vite";
 import { defineConfig, loadEnv } from "vite";
 import vue from "@vitejs/plugin-vue";
@@ -27,6 +28,49 @@ export default defineConfig(({ command, mode }) => {
     },
     base: publicPath,
     plugins: [
+      {
+        name: "mainnet-csp-and-guardian-pin-inject",
+        closeBundle() {
+          const distDir = path.resolve(__dirname, "dist");
+          const mainnetApiRaw = String(env.VITE_CLOB_MAINNET_API_URL || process.env.VITE_CLOB_MAINNET_API_URL || "").trim();
+          const mainnetVaultRaw = String(env.VITE_BSC_MAINNET_VAULT_ADDRESS || process.env.VITE_BSC_MAINNET_VAULT_ADDRESS || "").trim();
+
+          // 1. Inject VITE_CLOB_MAINNET_API_URL https:// + wss:// origins into dist/_headers CSP connect-src!
+          if (mainnetApiRaw) {
+            try {
+              const parsed = new URL(mainnetApiRaw);
+              if (parsed.protocol === "https:") {
+                const httpsOrigin = parsed.origin;
+                const wssOrigin = `wss://${parsed.host}`;
+                const headersPath = path.join(distDir, "_headers");
+                if (fs.existsSync(headersPath)) {
+                  let hdr = fs.readFileSync(headersPath, "utf8");
+                  if (!hdr.includes(httpsOrigin)) {
+                    hdr = hdr.replace(
+                      "connect-src 'self'",
+                      `connect-src 'self' ${httpsOrigin} ${wssOrigin}`
+                    );
+                    fs.writeFileSync(headersPath, hdr, "utf8");
+                  }
+                }
+              }
+            } catch (_) {}
+          }
+
+          // 2. Inject VITE_BSC_MAINNET_VAULT_ADDRESS into dist/guardian-pause.js so Emergency Pause works on Mainnet Day 0!
+          if (/^0x[0-9a-fA-F]{40}$/.test(mainnetVaultRaw) && !/^0x0{40}$/i.test(mainnetVaultRaw)) {
+            const gpPath = path.join(distDir, "guardian-pause.js");
+            if (fs.existsSync(gpPath)) {
+              let gp = fs.readFileSync(gpPath, "utf8");
+              gp = gp.replace(
+                "defaultVault: '',",
+                `defaultVault: '${mainnetVaultRaw}',`
+              );
+              fs.writeFileSync(gpPath, gp, "utf8");
+            }
+          }
+        },
+      },
       {
         name: "block-admin-api",
         configureServer(server) {

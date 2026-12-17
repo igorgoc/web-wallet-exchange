@@ -92,10 +92,15 @@ try {
   const compiledPinsPath = path.join(outDir, 'canonicalBridgePins.js');
   fs.writeFileSync(
     compiledPinsPath,
-    transformedPins.code.replace(
-      /require\(["']ethers["']\)/g,
-      `require(${JSON.stringify(path.join(ROOT, 'node_modules/ethers'))})`
-    ),
+    transformedPins.code
+      .replace(
+        /require\(["']ethers["']\)/g,
+        `require(${JSON.stringify(path.join(ROOT, 'node_modules/ethers'))})`
+      )
+      .replace(
+        /require\(["']tsjs-xpx-chain-sdk["']\)/g,
+        `require(${JSON.stringify(path.join(ROOT, 'node_modules/tsjs-xpx-chain-sdk'))})`
+      ),
     'utf8'
   );
 
@@ -568,7 +573,7 @@ try {
   );
   assert.throws(
     () => pinsMod.resolveCanonicalBridgePins(184),
-    /Security refusal: canonical Sirius bridge address is not pinned for networkType 184/,
+    /Security refusal: canonical Sirius bridge address is not pinned or failed checksum for networkType 184/,
     'Mainnet bridge pins must fail closed when VITE_SIRIUS_MAINNET_BRIDGE_ADDRESS is unset'
   );
   const validBridgeInfo = {
@@ -837,7 +842,22 @@ try {
     /Security refusal: CANCEL expectedMosaicId .* disagrees with canonical pair mosaic/
   );
 
-  console.log('✅ Hunt #6..#15 (rc-6) zero-trust frontend tests passed!');
+  // (l) rc-7: Explorer URL allowlist, Sirius SHA3-256 checksum validation on CREATE2, MetaMask 4902 & CSP cache headers!
+  assert.strictEqual(pinsMod.sanitizeExplorerUrl('javascript:alert(1)', 'bsc'), '');
+  assert.strictEqual(pinsMod.sanitizeExplorerUrl('https://evil-phish.example/tx/0x1', 'bsc'), '');
+  assert.strictEqual(pinsMod.sanitizeExplorerUrl('http://bscscan.com/tx/0x1', 'bsc'), '');
+  assert.strictEqual(pinsMod.sanitizeExplorerUrl('https://bscscan.com/tx/0x1', 'bsc'), 'https://bscscan.com/tx/0x1');
+  assert.strictEqual(pinsMod.sanitizeExplorerUrl('https://explorer.xpxsirius.io/#/tx/abc', 'sirius'), 'https://explorer.xpxsirius.io/#/tx/abc');
+  // Corrupted 1-char checksum typo MUST be refused by computeCanonicalPersonalDepositAddress
+  assert.throws(
+    () => pinsMod.computeCanonicalPersonalDepositAddress('VB3QOFNGGL7DENKPBW2RO3OVIXLOVLQ5F5WLG4XF', 168),
+    /Security refusal: invalid Sirius address or checksum for CREATE2 deposit derivation/
+  );
+  assert.ok(bridgeModalSrc.includes('wallet_addEthereumChain'), 'rc-7: BscBridgeModal must handle 4902 via wallet_addEthereumChain');
+  assert.ok(bridgeModalSrc.includes('sanitizeExplorerUrl'), 'rc-7: BscBridgeModal must sanitize explorer URLs');
+  assert.ok(headersSrc.includes('/guardian-pause.js') && headersSrc.includes('Cache-Control: no-store'), 'rc-7: _headers must disable caching on guardian-pause assets');
+
+  console.log('✅ Hunt #6..#15 + rc-7 zero-trust frontend tests passed!');
 } finally {
   fs.rmSync(outDir, { recursive: true, force: true });
 }

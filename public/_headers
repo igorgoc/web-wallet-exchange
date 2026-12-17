@@ -5,3 +5,15 @@
   X-Content-Type-Options: nosniff
   Referrer-Policy: strict-origin-when-cross-origin
   Permissions-Policy: camera=(), microphone=(), geolocation=()
+
+/guardian-pause.html
+  Cache-Control: no-store, max-age=0
+
+/guardian-pause.js
+  Cache-Control: no-store, max-age=0
+
+/chainProfile.json
+  Cache-Control: no-store, max-age=0
+
+/chainSwapProfile.json
+  Cache-Control: no-store, max-age=0
