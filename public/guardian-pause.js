@@ -5,6 +5,7 @@
     '97': {
       chainIdHex: '0x61',
       name: 'BSC Testnet',
+      nativeCurrency: { name: 'tBNB', symbol: 'tBNB', decimals: 18 },
       rpcUrls: [
         'https://bsc-testnet-rpc.publicnode.com',
         'https://data-seed-prebsc-1-s1.binance.org:8545',
@@ -16,12 +17,14 @@
     '56': {
       chainIdHex: '0x38',
       name: 'BSC Mainnet',
+      nativeCurrency: { name: 'BNB', symbol: 'BNB', decimals: 18 },
       rpcUrls: [
         'https://bsc-dataseed.binance.org',
         'https://bsc-rpc.publicnode.com',
         'https://bsc-dataseed1.defibit.io',
       ],
       explorer: 'https://bscscan.com',
+      // Automatically injected at Vite build time when VITE_BSC_MAINNET_VAULT_ADDRESS is set
       defaultVault: '',
     },
   };
@@ -42,6 +45,9 @@
   const logBox = document.getElementById('logBox');
 
   let connectedAccount = null;
+  let statusReadSeq = 0;
+  let pauseInFlight = false;
+  const RPC_TIMEOUT_MS = 3500;
 
   function log(msg) {
     logBox.textContent = msg;
@@ -60,27 +66,43 @@
   }
 
   async function queryPausedViaRpc(rpcUrl, vault) {
-    const res = await fetch(rpcUrl, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        jsonrpc: '2.0',
-        id: 1,
-        method: 'eth_call',
-        params: [{ to: vault, data: SEL_PAUSED }, 'latest'],
-      }),
-    });
-    if (!res.ok) throw new Error('HTTP ' + res.status);
-    const json = await res.json();
-    if (json.error || !json.result || json.result === '0x') {
-      throw new Error(json.error?.message || 'Empty eth_call result');
+    const controller = typeof AbortController === 'function' ? new AbortController() : null;
+    const timer = controller ? setTimeout(() => controller.abort(), RPC_TIMEOUT_MS) : null;
+    try {
+      const res = await fetch(rpcUrl, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        signal: controller ? controller.signal : undefined,
+        body: JSON.stringify({
+          jsonrpc: '2.0',
+          id: 1,
+          method: 'eth_call',
+          params: [{ to: vault, data: SEL_PAUSED }, 'latest'],
+        }),
+      });
+      if (!res.ok) throw new Error('HTTP ' + res.status);
+      const json = await res.json();
+      if (json.error || !json.result || json.result === '0x') {
+        throw new Error(json.error?.message || 'Empty eth_call result');
+      }
+      return BigInt(json.result) === 1n;
+    } finally {
+      if (timer && typeof clearTimeout === 'function') clearTimeout(timer);
     }
-    return BigInt(json.result) === 1n;
   }
 
-  async function queryPausedViaWallet(vault) {
+  async function queryPausedViaWallet(vault, expectedChainIdHex) {
     if (!window.ethereum || typeof window.ethereum.request !== 'function') {
       throw new Error('Wallet provider unavailable');
+    }
+    // Never treat a wrong-chain eth_call response as authoritative paused() state!
+    const currentChain = await window.ethereum.request({ method: 'eth_chainId' });
+    const normCurrent =
+      typeof currentChain === 'number'
+        ? '0x' + currentChain.toString(16)
+        : String(currentChain || '').trim().toLowerCase();
+    if (expectedChainIdHex && normCurrent !== String(expectedChainIdHex).toLowerCase()) {
+      throw new Error('Wallet is on wrong chain (' + normCurrent + ', expected ' + expectedChainIdHex + ')');
     }
     const result = await window.ethereum.request({
       method: 'eth_call',
@@ -91,6 +113,7 @@
   }
 
   async function readPausedState() {
+    const seq = ++statusReadSeq;
     const net = getNet();
     const vault = net.defaultVault;
     vaultInput.value = vault || '(Mainnet Vault not deployed yet)';
@@ -112,27 +135,36 @@
     }
 
     const errors = [];
-    // 1. Try all configured public RPC endpoints in order
-    for (const url of net.rpcUrls || []) {
+    // 1. Query all configured public RPC endpoints IN PARALLEL (with 3.5s per-RPC timeout)
+    //    so a single blackholed RPC can NEVER hang the emergency pause button!
+    const rpcUrls = net.rpcUrls || [];
+    if (rpcUrls.length > 0) {
       try {
-        const isPaused = await queryPausedViaRpc(url, vault);
+        const isPaused = await Promise.any(
+          rpcUrls.map((url) =>
+            queryPausedViaRpc(url, vault).catch((err) => {
+              errors.push(url + ': ' + (err.message || err));
+              throw err;
+            })
+          )
+        );
+        if (seq !== statusReadSeq) return null;
         vaultStatus.textContent = isPaused ? 'PAUSED' : 'ACTIVE';
         vaultStatus.className = 'badge ' + (isPaused ? 'paused' : 'active');
-        if (connectedAccount) {
+        if (connectedAccount && !pauseInFlight) {
           pauseBtn.disabled = isPaused;
         }
         return isPaused;
-      } catch (err) {
-        errors.push(url + ': ' + (err.message || err));
-      }
+      } catch (_) {}
     }
 
-    // 2. Fallback to the connected wallet's own RPC provider (window.ethereum eth_call)
+    // 2. Fallback to the connected wallet's own RPC provider (ONLY when on the exact target chain!)
     try {
-      const isPaused = await queryPausedViaWallet(vault);
+      const isPaused = await queryPausedViaWallet(vault, net.chainIdHex);
+      if (seq !== statusReadSeq) return null;
       vaultStatus.textContent = isPaused ? 'PAUSED' : 'ACTIVE';
       vaultStatus.className = 'badge ' + (isPaused ? 'paused' : 'active');
-      if (connectedAccount) {
+      if (connectedAccount && !pauseInFlight) {
         pauseBtn.disabled = isPaused;
       }
       return isPaused;
@@ -140,10 +172,11 @@
       errors.push('wallet: ' + (err.message || err));
     }
 
+    if (seq !== statusReadSeq) return null;
     // 3. FAIL-OPEN: Never lock the guardian out of pausing during an RPC outage!
     vaultStatus.textContent = 'Status Unknown (Fail-Open)';
     vaultStatus.className = 'badge warn';
-    if (connectedAccount) {
+    if (connectedAccount && !pauseInFlight) {
       pauseBtn.disabled = false;
     }
     log(
@@ -158,12 +191,40 @@
   }
 
   async function ensureChain(net) {
-    const current = await window.ethereum.request({ method: 'eth_chainId' });
-    if (String(current).toLowerCase() === net.chainIdHex.toLowerCase()) return;
-    await window.ethereum.request({
-      method: 'wallet_switchEthereumChain',
-      params: [{ chainId: net.chainIdHex }],
-    });
+    const readChainHex = async () => {
+      const raw = await window.ethereum.request({ method: 'eth_chainId' });
+      return typeof raw === 'number' ? '0x' + raw.toString(16) : String(raw || '').trim().toLowerCase();
+    };
+    const targetHex = net.chainIdHex.toLowerCase();
+    if ((await readChainHex()) === targetHex) return;
+    try {
+      await window.ethereum.request({
+        method: 'wallet_switchEthereumChain',
+        params: [{ chainId: net.chainIdHex }],
+      });
+    } catch (switchErr) {
+      const code = Number(switchErr?.code ?? switchErr?.data?.originalError?.code);
+      if (code === 4902 || code === -32603) {
+        await window.ethereum.request({
+          method: 'wallet_addEthereumChain',
+          params: [
+            {
+              chainId: net.chainIdHex,
+              chainName: net.name,
+              nativeCurrency: net.nativeCurrency || { name: 'BNB', symbol: 'BNB', decimals: 18 },
+              rpcUrls: net.rpcUrls,
+              blockExplorerUrls: [net.explorer],
+            },
+          ],
+        });
+      } else {
+        throw switchErr;
+      }
+    }
+    const postHex = await readChainHex();
+    if (postHex !== targetHex) {
+      throw new Error('Wallet remained on chain ' + postHex + ' (expected ' + net.name + ' / ' + targetHex + ')');
+    }
   }
 
   connectBtn.addEventListener('click', async () => {
@@ -181,10 +242,12 @@
       walletLabel.className = 'badge active';
 
       await ensureChain(net);
-      const isPaused = await readPausedState();
-      // Fail-open when status read failed (isPaused === null) so RPC outage never blocks emergency pause;
-      // still strictly requires a valid pinned official Vault address and disables if confirmed ALREADY PAUSED.
+      // Enable pauseBtn immediately (fail-open) once wallet + pinned vault are verified,
+      // then disable ONLY if fast on-chain check confirms vault is already PAUSED!
       const hasPinnedVault = isValidAddress(net.defaultVault);
+      pauseBtn.disabled = !hasPinnedVault;
+      const isPaused = await readPausedState();
+      if (getNet().chainIdHex !== net.chainIdHex) return;
       pauseBtn.disabled = !hasPinnedVault || isPaused === true;
       if (isPaused === true) {
         log('Connected: ' + connectedAccount + ' on ' + net.name + '\nVault is ALREADY PAUSED.');
@@ -229,8 +292,15 @@
       return;
     }
     try {
+      pauseInFlight = true;
       pauseBtn.disabled = true;
       await ensureChain(net);
+      // Refresh active account right before sending so switching accounts inside MetaMask never sends stale `from`
+      const liveAccounts = await window.ethereum.request({ method: 'eth_accounts' }).catch(() => null);
+      if (Array.isArray(liveAccounts) && liveAccounts[0]) {
+        connectedAccount = liveAccounts[0];
+        walletLabel.textContent = shortAddr(connectedAccount);
+      }
       log('Confirm pause() in MetaMask...');
       const txHash = await window.ethereum.request({
         method: 'eth_sendTransaction',
@@ -249,16 +319,40 @@
         await new Promise((r) => setTimeout(r, 2500));
         const isPaused = await readPausedState();
         if (isPaused === true) {
+          pauseInFlight = false;
+          pauseBtn.disabled = true;
           log('CONFIRMED — VAULT IS PAUSED!\nTx: ' + net.explorer + '/tx/' + txHash);
           return;
         }
       }
       log('Tx sent (' + txHash + '). Tap "Refresh Live Vault Status" in a moment.');
     } catch (err) {
-      pauseBtn.disabled = false;
+      pauseInFlight = false;
+      pauseBtn.disabled = !connectedAccount || !isValidAddress(getNet().defaultVault);
       log('Pause failed/rejected: ' + (err.message || err));
+      return;
     }
+    pauseInFlight = false;
+    pauseBtn.disabled = !connectedAccount || !isValidAddress(getNet().defaultVault);
   });
+
+  if (window.ethereum && typeof window.ethereum.on === 'function') {
+    window.ethereum.on('accountsChanged', (accounts) => {
+      if (Array.isArray(accounts) && accounts[0]) {
+        connectedAccount = accounts[0];
+        walletLabel.textContent = shortAddr(connectedAccount);
+        walletLabel.className = 'badge active';
+      } else {
+        connectedAccount = null;
+        walletLabel.textContent = 'Not connected';
+        walletLabel.className = 'badge unknown';
+        pauseBtn.disabled = true;
+      }
+    });
+    window.ethereum.on('chainChanged', () => {
+      readPausedState();
+    });
+  }
 
   refreshBtn.addEventListener('click', async () => {
     log('Checking live on-chain paused()...');

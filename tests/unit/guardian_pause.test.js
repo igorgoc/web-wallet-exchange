@@ -47,8 +47,13 @@ function createHarness({ fetchImpl, ethereumImpl }) {
     console,
     BigInt,
     Promise,
-    setTimeout: (fn) => {
-      // Keep tests instantaneous
+    AbortController: globalThis.AbortController,
+    clearTimeout: (id) => {
+      if (id && typeof id === 'object') clearImmediate(id);
+    },
+    setTimeout: (fn, ms = 0) => {
+      // Keep confirmation polls instantaneous without firing 3.5s RPC abort timers immediately
+      if (ms >= 3000) return 0;
       return setImmediate(fn);
     },
     fetch: fetchImpl,
@@ -208,4 +213,92 @@ test('5. Vault already paused -> keeps Pause button disabled', async () => {
   await els.connectBtn.trigger('click');
   assert.equal(els.vaultStatus.textContent, 'PAUSED');
   assert.equal(els.pauseBtn.disabled, true);
+});
+
+test('6. rc-7: Wrong-chain wallet eth_call fallback MUST NOT falsely disable pauseBtn (stays fail-open)', async () => {
+  const { els } = createHarness({
+    fetchImpl: async () => {
+      throw new Error('All public RPCs blocked');
+    },
+    ethereumImpl: {
+      request: async ({ method }) => {
+        if (method === 'eth_chainId') return '0x1'; // Wrong chain (Ethereum Mainnet, not BSC 0x61!)
+        if (method === 'eth_call') return '0x' + '0'.repeat(63) + '1'; // Would falsely claim PAUSED if trusted!
+        throw new Error('unexpected wallet call: ' + method);
+      },
+    },
+  });
+
+  await els.refreshBtn.trigger('click');
+  assert.match(els.vaultStatus.textContent, /Fail-Open/i, 'Wrong-chain eth_call must be rejected and stay Fail-Open');
+});
+
+test('7. rc-7: Missing BSC chain (4902) automatically calls wallet_addEthereumChain and verifies post-switch eth_chainId', async () => {
+  let activeChain = '0x1';
+  let addedChain = null;
+  const { els } = createHarness({
+    fetchImpl: async () => ({
+      ok: true,
+      status: 200,
+      json: async () => ({ jsonrpc: '2.0', id: 1, result: '0x' + '0'.repeat(64) }),
+    }),
+    ethereumImpl: {
+      request: async ({ method, params }) => {
+        if (method === 'eth_requestAccounts') return [GUARDIAN_ADDR];
+        if (method === 'eth_chainId') return activeChain;
+        if (method === 'wallet_switchEthereumChain') {
+          const e = new Error('Unrecognized chain');
+          e.code = 4902;
+          throw e;
+        }
+        if (method === 'wallet_addEthereumChain') {
+          addedChain = params[0];
+          activeChain = params[0].chainId;
+          return null;
+        }
+        throw new Error('unexpected wallet call: ' + method);
+      },
+    },
+  });
+
+  await els.connectBtn.trigger('click');
+  assert.ok(addedChain && addedChain.chainId === '0x61', 'Must call wallet_addEthereumChain on 4902');
+  assert.equal(els.vaultStatus.textContent, 'ACTIVE');
+  assert.equal(els.pauseBtn.disabled, false);
+});
+
+test('8. rc-7: Confirmed pause resets pauseInFlight so refreshing after later unpause re-enables pauseBtn', async () => {
+  let paused = false;
+  const { els } = createHarness({
+    fetchImpl: async () => ({
+      ok: true,
+      status: 200,
+      json: async () => ({ jsonrpc: '2.0', id: 1, result: '0x' + '0'.repeat(63) + (paused ? '1' : '0') }),
+    }),
+    ethereumImpl: {
+      request: async ({ method }) => {
+        if (method === 'eth_requestAccounts' || method === 'eth_accounts') return [GUARDIAN_ADDR];
+        if (method === 'eth_chainId') return '0x61';
+        if (method === 'eth_sendTransaction') {
+          paused = true;
+          return '0x' + 'ab'.repeat(32);
+        }
+        throw new Error('unexpected wallet call: ' + method);
+      },
+    },
+  });
+
+  await els.connectBtn.trigger('click');
+  assert.equal(els.pauseBtn.disabled, false);
+
+  // Trigger pause and confirm PAUSED
+  await els.pauseBtn.trigger('click');
+  assert.equal(els.vaultStatus.textContent, 'PAUSED');
+  assert.equal(els.pauseBtn.disabled, true);
+
+  // Simulate Timelock unpausing later -> refresh MUST re-enable pauseBtn!
+  paused = false;
+  await els.refreshBtn.trigger('click');
+  assert.equal(els.vaultStatus.textContent, 'ACTIVE');
+  assert.equal(els.pauseBtn.disabled, false, 'pauseInFlight must reset after confirmed pause so future incidents can be paused');
 });

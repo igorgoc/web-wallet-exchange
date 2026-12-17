@@ -335,10 +335,10 @@
               </div>
             </div>
             <div class="explorer-links">
-              <a v-if="reservesReport.bscExplorerUrl" :href="reservesReport.bscExplorerUrl" target="_blank" rel="noopener">
+              <a v-if="safeReserveBscExplorerUrl" :href="safeReserveBscExplorerUrl" target="_blank" rel="noopener noreferrer">
                 Verify BSC Vault ↗
               </a>
-              <a v-if="reservesReport.siriusExplorerUrl" :href="reservesReport.siriusExplorerUrl" target="_blank" rel="noopener">
+              <a v-if="safeReserveSiriusExplorerUrl" :href="safeReserveSiriusExplorerUrl" target="_blank" rel="noopener noreferrer">
                 Verify Sirius Issuer ↗
               </a>
             </div>
@@ -389,6 +389,7 @@ import {
   computeCanonicalPersonalDepositAddress,
   inferSiriusNetTypeFromAddress,
   resolveCanonicalBridgePins,
+  sanitizeExplorerUrl,
   verifyBridgeInfoAgainstPins,
 } from '../canonicalBridgePins';
 
@@ -502,10 +503,13 @@ const withdrawTrackerElapsedSec = computed(() => {
 });
 
 const bscExplorerBase = computed(() => {
-  const fromCfg = String(bridgeInfo.value?.bsc?.explorerUrl || '').replace(/\/$/, '');
+  const fromCfg = sanitizeExplorerUrl(bridgeInfo.value?.bsc?.explorerUrl, 'bsc').replace(/\/$/, '');
   if (fromCfg) return fromCfg;
   return Number(bridgeInfo.value?.bsc?.chainId) === 56 ? 'https://bscscan.com' : 'https://testnet.bscscan.com';
 });
+
+const safeReserveBscExplorerUrl = computed(() => sanitizeExplorerUrl(reservesReport.value?.bscExplorerUrl, 'bsc'));
+const safeReserveSiriusExplorerUrl = computed(() => sanitizeExplorerUrl(reservesReport.value?.siriusExplorerUrl, 'sirius'));
 
 const siriusExplorerTxBase = computed(() => {
   return Number(bridgeInfo.value?.sirius?.networkType) === 184
@@ -533,13 +537,18 @@ function startWithdrawClock() {
 
 /**
  * Pure string -> BigInt quantization to 6 decimals (exact 1e12 wei multiples), avoiding IEEE-754 float drift.
+ * Accepts leading-dot decimals (".5") and refuses > 6 fractional digits instead of silently truncating.
  */
 function parseQuantizedWei(rawInput: string): bigint {
-  const s = String(rawInput ?? '').trim();
+  let s = String(rawInput ?? '').trim();
+  if (s.startsWith('.')) s = '0' + s;
   if (!/^\d+(?:\.\d+)?$/.test(s)) return BigInt(0);
   const [intPart, fracPart = ''] = s.split('.');
-  const truncFrac = (fracPart + '000000').slice(0, 6);
-  return ethers.parseEther(`${intPart}.${truncFrac}`);
+  if (fracPart.length > 6) {
+    throw new Error('Bridge amounts support up to 6 decimal places (e.g. 0.123456).');
+  }
+  const paddedFrac = (fracPart + '000000').slice(0, 6);
+  return ethers.parseEther(`${intPart}.${paddedFrac}`);
 }
 
 onUnmounted(() => {
@@ -779,14 +788,48 @@ async function ensureMetaMaskOnBsc(pinnedChainId?: number): Promise<ethers.Signe
   if (!Array.isArray(accounts) || !accounts.length) {
     throw new Error('No MetaMask account selected. Please unlock MetaMask and select an account.');
   }
-  const rawChainId = await eth.request({ method: 'eth_chainId' });
-  const currentHex = typeof rawChainId === 'number'
-    ? '0x' + rawChainId.toString(16)
-    : String(rawChainId || '').trim().toLowerCase();
-  if (currentHex !== hexChainId.toLowerCase()) {
-    await eth.request({ method: 'wallet_switchEthereumChain', params: [{ chainId: hexChainId }] });
+  const readChainHex = async () => {
+    const raw = await eth.request({ method: 'eth_chainId' });
+    return typeof raw === 'number' ? '0x' + raw.toString(16) : String(raw || '').trim().toLowerCase();
+  };
+  if ((await readChainHex()) !== hexChainId.toLowerCase()) {
+    try {
+      await eth.request({ method: 'wallet_switchEthereumChain', params: [{ chainId: hexChainId }] });
+    } catch (switchErr: any) {
+      const code = Number(switchErr?.code ?? switchErr?.data?.originalError?.code);
+      if (code === 4902 || code === -32603) {
+        const chainParams =
+          targetChainId === 56
+            ? {
+                chainId: '0x38',
+                chainName: 'BNB Smart Chain',
+                nativeCurrency: { name: 'BNB', symbol: 'BNB', decimals: 18 },
+                rpcUrls: ['https://bsc-dataseed.binance.org', 'https://bsc-rpc.publicnode.com'],
+                blockExplorerUrls: ['https://bscscan.com'],
+              }
+            : {
+                chainId: '0x61',
+                chainName: 'BNB Smart Chain Testnet',
+                nativeCurrency: { name: 'tBNB', symbol: 'tBNB', decimals: 18 },
+                rpcUrls: ['https://bsc-testnet-rpc.publicnode.com', 'https://data-seed-prebsc-1-s1.binance.org:8545'],
+                blockExplorerUrls: ['https://testnet.bscscan.com'],
+              };
+        await eth.request({ method: 'wallet_addEthereumChain', params: [chainParams] });
+      } else {
+        throw switchErr;
+      }
+    }
+  }
+  // Strictly re-verify BOTH EIP-1193 eth_chainId AND ethers BrowserProvider network before signing!
+  const postHex = await readChainHex();
+  if (postHex !== hexChainId.toLowerCase()) {
+    throw new Error(`MetaMask is still on chain ${postHex} instead of BSC (${hexChainId}) — transaction refused.`);
   }
   const provider = new ethers.BrowserProvider(eth);
+  const net = await provider.getNetwork();
+  if (net.chainId !== BigInt(targetChainId)) {
+    throw new Error(`MetaMask provider chain mismatch (${net.chainId.toString()} !== ${targetChainId}) — transaction refused.`);
+  }
   return await provider.getSigner();
 }
 
@@ -809,14 +852,19 @@ async function depositViaMetaMask() {
   }
   const validatedSiriusAddr = addrCheck.address;
   const reqToken = token.value;
+  const reqDepositAmount = String(depositAmount.value ?? '').trim();
+  const minDepositFloat = Number(activeTokenMeta.value?.minDeposit || 0);
   depositingMetaMask.value = true;
   setNotice('');
   try {
-    const amountWei = parseQuantizedWei(depositAmount.value);
+    const amountWei = parseQuantizedWei(reqDepositAmount);
     if (amountWei <= BigInt(0)) throw new Error('Enter a valid deposit amount');
+    if (minDepositFloat > 0 && Number(reqDepositAmount) < minDepositFloat) {
+      throw new Error(`Minimum ${reqToken} deposit is ${minDepositFloat} ${reqToken}`);
+    }
 
     const signer = await ensureMetaMaskOnBsc(pins.bscChainId);
-    if (!isBridgeModalAlive || props.siriusAddress !== reqSiriusAddr || token.value !== reqToken) {
+    if (!isBridgeModalAlive || !props.visible || props.siriusAddress !== reqSiriusAddr || token.value !== reqToken) {
       throw new Error('Bridge modal state changed during MetaMask confirmation — please retry.');
     }
     const vault = new ethers.Contract(pins.bscVaultAddress, PINNED_VAULT_ABI, signer);
@@ -835,8 +883,14 @@ async function depositViaMetaMask() {
       const appTx = await erc20.approve(pins.bscVaultAddress, amountWei);
       const appRec = await appTx.wait();
       if (!appRec || appRec.status !== 1) throw new Error('USDT approval transaction failed on BSC');
+      // Re-verify BSC chainId & modal state between Step 1 (approve) and Step 2 (depositToken)!
+      const signerStep2 = await ensureMetaMaskOnBsc(pins.bscChainId);
+      if (!isBridgeModalAlive || !props.visible || props.siriusAddress !== reqSiriusAddr || token.value !== reqToken) {
+        throw new Error('Bridge modal state changed between approval and deposit — please retry.');
+      }
+      const vaultStep2 = new ethers.Contract(pins.bscVaultAddress, PINNED_VAULT_ABI, signerStep2);
       setNotice('Step 2/2: Confirm USDT deposit in MetaMask...', 'info');
-      tx = await vault.depositToken(usdtAddr, amountWei, validatedSiriusAddr);
+      tx = await vaultStep2.depositToken(usdtAddr, amountWei, validatedSiriusAddr);
     }
 
     setNotice(`Sent on BSC (${shortAddr(tx.hash)}). Waiting for receipt...`, 'info');
@@ -857,6 +911,7 @@ async function submitSiriusWithdraw() {
   if (!props.apiBase) return;
   const reqToken = token.value;
   const reqSiriusAddr = props.siriusAddress;
+  const reqWithdrawAmountStr = String(withdrawAmount.value ?? '').trim();
   submittingWithdraw.value = true;
   latestWithdrawProof.value = null;
   setNotice('');
@@ -865,8 +920,10 @@ async function submitSiriusWithdraw() {
     if (!ethers.isAddress(recipient) || /^0x0{40}$/i.test(recipient)) {
       throw new Error('Enter a valid non-zero BSC recipient address (0x...)');
     }
-    const requestedWithdrawFloat = Number(withdrawAmount.value);
-    if (!Number.isFinite(requestedWithdrawFloat) || requestedWithdrawFloat <= 0) {
+    const expectedAmtWei = parseQuantizedWei(reqWithdrawAmountStr);
+    const expectedAmountAtomic = expectedAmtWei / BigInt(1_000_000_000_000);
+    const requestedWithdrawFloat = Number(reqWithdrawAmountStr);
+    if (!Number.isFinite(requestedWithdrawFloat) || requestedWithdrawFloat <= 0 || expectedAmountAtomic <= BigInt(0)) {
       throw new Error('Enter a valid withdrawal amount');
     }
     const availableBal = reqToken === 'BNB' ? Number(props.bnbBalance || 0) : Number(props.usdtBalance || 0);
@@ -875,11 +932,17 @@ async function submitSiriusWithdraw() {
     }
     const instrRes = await axios.post(`${props.apiBase}/api/bridge/withdraw/quote`, {
       token: reqToken,
-      amount: String(withdrawAmount.value),
+      amount: reqWithdrawAmountStr,
       bscRecipient: recipient,
     });
-    if (!isBridgeModalAlive || token.value !== reqToken || props.siriusAddress !== reqSiriusAddr) {
-      throw new Error('Wallet account or token changed during withdrawal quote — please retry.');
+    if (
+      !isBridgeModalAlive ||
+      !props.visible ||
+      token.value !== reqToken ||
+      props.siriusAddress !== reqSiriusAddr ||
+      String(withdrawAmount.value ?? '').trim() !== reqWithdrawAmountStr
+    ) {
+      throw new Error('Wallet account, token, or amount changed during withdrawal quote — please retry.');
     }
     if (!instrRes.data?.ok || !instrRes.data?.siriusTransfer) {
       throw new Error(instrRes.data?.error || 'Could not prepare withdrawal');
@@ -887,7 +950,7 @@ async function submitSiriusWithdraw() {
     if (
       withdrawQuote.value?.ok &&
       (
-        String(instrRes.data.quote.token || token.value) !== String(withdrawQuote.value.token || token.value) ||
+        String(instrRes.data.quote.token || reqToken) !== String(withdrawQuote.value.token || reqToken) ||
         Number(instrRes.data.quote.grossFloat) !== Number(withdrawQuote.value.grossFloat) ||
         Number(instrRes.data.quote.feeFloat) !== Number(withdrawQuote.value.feeFloat) ||
         Number(instrRes.data.quote.netFloat) !== Number(withdrawQuote.value.netFloat)
@@ -895,11 +958,6 @@ async function submitSiriusWithdraw() {
     ) {
       withdrawQuote.value = instrRes.data.quote;
       throw new Error('Bridge quote updated — please review the updated quote and click Withdraw again.');
-    }
-    const expectedAmtWei = parseQuantizedWei(withdrawAmount.value);
-    const expectedAmountAtomic = expectedAmtWei / BigInt(1_000_000_000_000);
-    if (expectedAmountAtomic <= BigInt(0)) {
-      throw new Error('Enter a valid withdrawal amount');
     }
     const activeNetType = inferSiriusNetTypeFromAddress(reqSiriusAddr);
     const pins = verifyBridgeInfoAgainstPins(bridgeInfo.value, activeNetType);
@@ -914,7 +972,7 @@ async function submitSiriusWithdraw() {
     const { txHash } = await props.signAndSendSiriusTransfer(instrRes.data.siriusTransfer, expectedConstraints);
     const submittedQuote = instrRes.data.quote;
     const withdrawnNetFloat = submittedQuote.netFloat;
-    const withdrawnToken = token.value;
+    const withdrawnToken = reqToken;
     withdrawAmount.value = '';
     withdrawQuote.value = null;
     latestWithdrawProof.value = null;
@@ -970,7 +1028,7 @@ async function submitSiriusWithdraw() {
             const trStatus = String(tr.status || vd.status || '').toUpperCase();
             const trBscHash = tr.dest_tx_hash || tr.bscTxHash || vd.bscTxHash || vd.destTxHash || null;
             if (withdrawTracker.value) {
-              if (trStatus === 'BURNED' || trStatus === 'SIGNED' || trStatus === 'RELAYED' || trStatus === 'COMPLETED' || vd.proof?.ok) {
+              if (trStatus === 'BURNED' || trStatus === 'QUORUM_SIGNED' || trStatus === 'SIGNED' || trStatus === 'RELAYED' || trStatus === 'COMPLETED' || vd.proof?.ok) {
                 withdrawTracker.value.siriusConfirmed = true;
               }
               if (trBscHash) {
@@ -996,19 +1054,27 @@ async function submitSiriusWithdraw() {
         try {
           const cleanSiriusAddr = String(props.siriusAddress || '').replace(/[- ]/g, '').toUpperCase();
           const tRes = await axios.get(`${props.apiBase}/api/bridge/transfers`, {
-            params: cleanSiriusAddr ? { siriusAddress: cleanSiriusAddr } : {},
+            params: cleanSiriusAddr ? { address: cleanSiriusAddr, limit: 20 } : { limit: 20 },
             timeout: 6000,
           });
           if (!isBridgeModalAlive || pollSeq !== withdrawPollSeq) return;
           const rows = Array.isArray(tRes.data?.transfers) ? tRes.data.transfers : [];
           transfers.value = rows;
+          const cleanHashUp = String(txHash || '').toUpperCase();
           const match = rows.find(
             (r: any) =>
               String(r.transfer_id || '').toUpperCase() === targetTransferId ||
-              String(r.sirius_burn_tx_hash || '').toUpperCase() === String(txHash || '').toUpperCase()
+              String(r.source_tx_hash || '').toUpperCase() === cleanHashUp ||
+              String(r.sirius_burn_tx_hash || '').toUpperCase() === cleanHashUp
           );
           if (match && withdrawTracker.value) {
-            if (match.status === 'BURNED' || match.status === 'SIGNED' || match.status === 'RELAYED' || match.status === 'COMPLETED') {
+            if (
+              match.status === 'BURNED' ||
+              match.status === 'QUORUM_SIGNED' ||
+              match.status === 'SIGNED' ||
+              match.status === 'RELAYED' ||
+              match.status === 'COMPLETED'
+            ) {
               withdrawTracker.value.siriusConfirmed = true;
             }
             if (match.dest_tx_hash) {
@@ -1037,24 +1103,55 @@ async function submitSiriusWithdraw() {
   }
 }
 
-async function claimWithdrawOnBsc(proof: any) {
+async function claimWithdrawOnBsc(proof: any, expectedMeta?: { siriusTxHash?: string; recipient?: string }) {
   if (claimingOnBsc.value) return;
   if (!proof || !props.siriusAddress) return;
+  const reqSiriusAddr = props.siriusAddress;
   claimingOnBsc.value = true;
   setNotice('');
   try {
-    const activeNetType = inferSiriusNetTypeFromAddress(props.siriusAddress);
+    const activeNetType = inferSiriusNetTypeFromAddress(reqSiriusAddr);
     const pins = verifyBridgeInfoAgainstPins(bridgeInfo.value, activeNetType);
     if (String(proof.vaultAddress || '').toLowerCase() !== pins.bscVaultAddress.toLowerCase()) {
       throw new Error('Proof vault address does not match client-pinned official SiriusBridgeVault');
     }
+    const v = proof.value || {};
     const nowSec = Math.floor(Date.now() / 1000);
-    if (Number(proof.value?.deadline || 0) <= nowSec) {
+    if (Number(v.deadline || 0) <= nowSec) {
       throw new Error('Validator proof has expired — click Refresh or re-verify to obtain a fresh signature.');
     }
+    // Bind proof token, recipient, siriusTxHash, and quorum signature count before signing on BSC!
+    const proofTok = String(v.token || '').trim().toLowerCase();
+    const allowedTokens = new Set([ethers.ZeroAddress.toLowerCase(), pins.bscUsdtAddress.toLowerCase()]);
+    if (!allowedTokens.has(proofTok)) {
+      throw new Error(`Security refusal: proof token (${v.token || 'empty'}) is not pinned BNB or USDT`);
+    }
+    if (!ethers.isAddress(String(v.recipient || '')) || /^0x0{40}$/i.test(String(v.recipient || ''))) {
+      throw new Error('Security refusal: proof recipient is missing or zero address');
+    }
+    const expHashRaw =
+      expectedMeta !== undefined ? (expectedMeta.siriusTxHash || '') : (withdrawTracker.value?.siriusTxHash || '');
+    if (expHashRaw) {
+      const cleanExpHash = '0x' + String(expHashRaw).replace(/^0x/i, '').trim().toLowerCase();
+      if (String(v.siriusTxHash || '').trim().toLowerCase() !== cleanExpHash) {
+        throw new Error('Security refusal: proof siriusTxHash does not match your withdrawal transaction');
+      }
+    }
+    const expRecip =
+      expectedMeta !== undefined ? (expectedMeta.recipient || '') : (withdrawTracker.value?.recipient || '');
+    if (expRecip && ethers.isAddress(expRecip) && String(v.recipient).toLowerCase() !== expRecip.toLowerCase()) {
+      throw new Error('Security refusal: proof recipient does not match your withdrawal BSC destination');
+    }
+    const minThreshold = Math.max(1, Number(bridgeInfo.value?.quorum?.threshold || (activeNetType === 184 ? 2 : 1)));
+    if (!Array.isArray(proof.signatures) || proof.signatures.length < minThreshold) {
+      throw new Error(`Security refusal: proof contains fewer than ${minThreshold} validator signature(s)`);
+    }
+
     const signer = await ensureMetaMaskOnBsc(pins.bscChainId);
+    if (!isBridgeModalAlive || !props.visible || props.siriusAddress !== reqSiriusAddr) {
+      throw new Error('Bridge modal state changed during MetaMask confirmation — please retry.');
+    }
     const vault = new ethers.Contract(pins.bscVaultAddress, PINNED_VAULT_ABI, signer);
-    const v = proof.value;
     const tx = await vault.withdraw(
       v.siriusTxHash,
       v.token,
@@ -1067,7 +1164,12 @@ async function claimWithdrawOnBsc(proof: any) {
     setNotice(`Claim submitted on BSC (${shortAddr(tx.hash)}). Waiting for confirmation...`, 'info');
     const claimRec = await tx.wait();
     if (!claimRec || claimRec.status !== 1) throw new Error('BSC claim transaction reverted');
-    if (withdrawTracker.value) {
+    const claimedHash = String(v.siriusTxHash || '').replace(/^0x/i, '').toUpperCase();
+    if (
+      withdrawTracker.value &&
+      (!withdrawTracker.value.siriusTxHash ||
+        withdrawTracker.value.siriusTxHash.replace(/^0x/i, '').toUpperCase() === claimedHash)
+    ) {
       withdrawTracker.value.siriusConfirmed = true;
       withdrawTracker.value.bscTxHash = tx.hash;
       withdrawTracker.value.bscConfirmed = true;
@@ -1086,7 +1188,12 @@ async function claimWithdrawOnBsc(proof: any) {
 function claimWithdrawFromRow(row: any) {
   try {
     const proof = typeof row.proof_json === 'string' ? JSON.parse(row.proof_json) : row.proof_json;
-    if (proof) claimWithdrawOnBsc(proof);
+    if (proof) {
+      claimWithdrawOnBsc(proof, {
+        siriusTxHash: row.source_tx_hash || row.sirius_burn_tx_hash || '',
+        recipient: row.dest_address || '',
+      });
+    }
   } catch (_) {}
 }
 

@@ -10,6 +10,43 @@
  */
 
 import { ethers } from 'ethers';
+import { RawAddress } from 'tsjs-xpx-chain-sdk';
+
+const ALLOWED_BSC_EXPLORER_HOSTS = new Set(['bscscan.com', 'www.bscscan.com', 'testnet.bscscan.com']);
+const ALLOWED_SIRIUS_EXPLORER_HOSTS = new Set([
+  'explorer.xpxsirius.io',
+  'bctestnetexplorer.xpxsirius.io',
+  'bctestnet2explorer.xpxsirius.io',
+  'proximax-foundry.github.io',
+]);
+
+export function sanitizeExplorerUrl(rawUrl: unknown, kind: 'bsc' | 'sirius'): string {
+  const s = String(rawUrl || '').trim();
+  if (!s) return '';
+  try {
+    const parsed = new URL(s);
+    if (parsed.protocol !== 'https:' || parsed.username || parsed.password || parsed.port) return '';
+    const host = parsed.hostname.toLowerCase();
+    const allow = kind === 'bsc' ? ALLOWED_BSC_EXPLORER_HOSTS : ALLOWED_SIRIUS_EXPLORER_HOSTS;
+    if (!allow.has(host)) return '';
+    return parsed.toString();
+  } catch (_) {
+    return '';
+  }
+}
+
+export function isValidSiriusChecksumAddress(rawAddr: string, expectedPrefix: 'V' | 'X'): boolean {
+  const clean = String(rawAddr || '').replace(/[- ]/g, '').trim().toUpperCase();
+  const re = expectedPrefix === 'X' ? /^X[A-Z2-7]{39}$/ : /^V[A-Z2-7]{39}$/;
+  if (!re.test(clean)) return false;
+  try {
+    const decoded = RawAddress.stringToAddress(clean);
+    const expectedNetByte = expectedPrefix === 'X' ? 184 : 168;
+    return decoded[0] === expectedNetByte && RawAddress.isValidAddress(decoded);
+  } catch (_) {
+    return false;
+  }
+}
 
 export interface CanonicalBridgeNetworkPins {
   siriusNetworkType: 168 | 184;
@@ -95,9 +132,8 @@ export function getRawCanonicalBridgePins(netType: number): CanonicalBridgeNetwo
 
 export function resolveCanonicalBridgePins(netType: number): CanonicalBridgeNetworkPins {
   const pins = getRawCanonicalBridgePins(netType);
-  const addrRe = pins.siriusPrefix === 'X' ? /^X[A-Z2-7]{39}$/ : /^V[A-Z2-7]{39}$/;
-  if (!addrRe.test(pins.siriusBridgeAddress)) {
-    throw new Error(`Security refusal: canonical Sirius bridge address is not pinned for networkType ${netType}`);
+  if (!isValidSiriusChecksumAddress(pins.siriusBridgeAddress, pins.siriusPrefix)) {
+    throw new Error(`Security refusal: canonical Sirius bridge address is not pinned or failed checksum for networkType ${netType}`);
   }
   if (!/^[0-9A-F]{16}$/.test(pins.usdtMosaicId) || !/^[0-9A-F]{16}$/.test(pins.bnbMosaicId) || pins.usdtMosaicId === pins.bnbMosaicId) {
     throw new Error(`Security refusal: canonical bridge mosaic IDs are not pinned for networkType ${netType}`);
@@ -200,9 +236,8 @@ export function computeCanonicalPersonalDepositAddress(siriusAddress: string, ne
   const cleanAddr = String(siriusAddress || '').replace(/[- ]/g, '').trim().toUpperCase();
   const resolvedNet = netType ?? inferSiriusNetTypeFromAddress(cleanAddr);
   const pins = resolveCanonicalBridgePins(resolvedNet);
-  const addrRe = pins.siriusPrefix === 'X' ? /^X[A-Z2-7]{39}$/ : /^V[A-Z2-7]{39}$/;
-  if (!addrRe.test(cleanAddr)) {
-    throw new Error('Security refusal: invalid Sirius address for CREATE2 deposit derivation');
+  if (!isValidSiriusChecksumAddress(cleanAddr, pins.siriusPrefix)) {
+    throw new Error('Security refusal: invalid Sirius address or checksum for CREATE2 deposit derivation');
   }
   const coder = ethers.AbiCoder.defaultAbiCoder();
   const constructorArgs = coder.encode(['address', 'string'], [pins.bscVaultAddress, cleanAddr]);
