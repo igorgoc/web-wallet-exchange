@@ -136,26 +136,38 @@
 
     const errors = [];
     // 1. Query all configured public RPC endpoints IN PARALLEL (with 3.5s per-RPC timeout)
-    //    so a single blackholed RPC can NEVER hang the emergency pause button!
+    //    using Promise.allSettled so a single stale/censoring RPC returning paused=true can NEVER
+    //    suppress the emergency pause button while honest RPCs report ACTIVE (Hunt #16 L-2).
     const rpcUrls = net.rpcUrls || [];
     if (rpcUrls.length > 0) {
-      try {
-        const isPaused = await Promise.any(
-          rpcUrls.map((url) =>
-            queryPausedViaRpc(url, vault).catch((err) => {
-              errors.push(url + ': ' + (err.message || err));
-              throw err;
-            })
-          )
-        );
-        if (seq !== statusReadSeq) return null;
+      const settled = await Promise.allSettled(
+        rpcUrls.map((url) =>
+          queryPausedViaRpc(url, vault).catch((err) => {
+            errors.push(url + ': ' + (err.message || err));
+            throw err;
+          })
+        )
+      );
+      if (seq !== statusReadSeq) return null;
+      const values = settled.filter((r) => r.status === 'fulfilled').map((r) => r.value);
+      if (values.length > 0) {
+        // Fail-open rule: if ANY responding RPC says ACTIVE (false), treat as ACTIVE!
+        let isPaused = values.every((v) => v === true);
+        // If only a single public RPC responded `true` (others failed), cross-check with wallet RPC when available
+        if (isPaused && values.length === 1 && rpcUrls.length > 1) {
+          try {
+            const walletPaused = await queryPausedViaWallet(vault, net.chainIdHex);
+            if (seq !== statusReadSeq) return null;
+            if (walletPaused === false) isPaused = false;
+          } catch (_) {}
+        }
         vaultStatus.textContent = isPaused ? 'PAUSED' : 'ACTIVE';
         vaultStatus.className = 'badge ' + (isPaused ? 'paused' : 'active');
         if (connectedAccount && !pauseInFlight) {
           pauseBtn.disabled = isPaused;
         }
         return isPaused;
-      } catch (_) {}
+      }
     }
 
     // 2. Fallback to the connected wallet's own RPC provider (ONLY when on the exact target chain!)
@@ -245,9 +257,12 @@
       // Enable pauseBtn immediately (fail-open) once wallet + pinned vault are verified,
       // then disable ONLY if fast on-chain check confirms vault is already PAUSED!
       const hasPinnedVault = isValidAddress(net.defaultVault);
-      pauseBtn.disabled = !hasPinnedVault;
+      if (!pauseInFlight) {
+        pauseBtn.disabled = !hasPinnedVault;
+      }
+      const expectedSeq = statusReadSeq + 1;
       const isPaused = await readPausedState();
-      if (getNet().chainIdHex !== net.chainIdHex) return;
+      if (getNet().chainIdHex !== net.chainIdHex || pauseInFlight || statusReadSeq !== expectedSeq) return;
       pauseBtn.disabled = !hasPinnedVault || isPaused === true;
       if (isPaused === true) {
         log('Connected: ' + connectedAccount + ' on ' + net.name + '\nVault is ALREADY PAUSED.');
@@ -281,6 +296,7 @@
   });
 
   pauseBtn.addEventListener('click', async () => {
+    if (pauseInFlight) return;
     if (!window.ethereum || !connectedAccount) {
       log('Connect your Guardian wallet first.');
       return;
@@ -325,15 +341,27 @@
           return;
         }
       }
-      log('Tx sent (' + txHash + '). Tap "Refresh Live Vault Status" in a moment.');
+      // Hunt #17 L-3: Keep pauseBtn disabled after broadcast timeout while tx may still be pending;
+      // Guardian can verify on BscScan or tap "Refresh Live Vault Status" to re-check & re-enable if ACTIVE.
+      pauseInFlight = false;
+      pauseBtn.disabled = true;
+      log(
+        'Tx broadcast (' +
+          txHash +
+          ') — confirmation still pending or RPC unreadable.\n' +
+          'Check BscScan: ' +
+          net.explorer +
+          '/tx/' +
+          txHash +
+          '\nTap "Refresh Live Vault Status" to re-check (re-enables Pause if still ACTIVE).'
+      );
+      return;
     } catch (err) {
       pauseInFlight = false;
       pauseBtn.disabled = !connectedAccount || !isValidAddress(getNet().defaultVault);
       log('Pause failed/rejected: ' + (err.message || err));
       return;
     }
-    pauseInFlight = false;
-    pauseBtn.disabled = !connectedAccount || !isValidAddress(getNet().defaultVault);
   });
 
   if (window.ethereum && typeof window.ethereum.on === 'function') {

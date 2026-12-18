@@ -855,9 +855,9 @@ try {
   );
   assert.ok(bridgeModalSrc.includes('wallet_addEthereumChain'), 'rc-7: BscBridgeModal must handle 4902 via wallet_addEthereumChain');
   assert.ok(bridgeModalSrc.includes('sanitizeExplorerUrl'), 'rc-7: BscBridgeModal must sanitize explorer URLs');
-  assert.ok(headersSrc.includes('/guardian-pause.js') && headersSrc.includes('Cache-Control: no-store'), 'rc-7: _headers must disable caching on guardian-pause assets');
+  assert.ok(headersSrc.includes('\n/guardian-pause\n') && headersSrc.includes('/guardian-pause.js') && headersSrc.includes('Cache-Control: no-store'), 'rc-8: _headers must disable caching on canonical /guardian-pause and guardian-pause assets');
 
-  console.log('✅ Hunt #6..#15 + rc-7 zero-trust frontend tests passed!');
+  console.log('✅ Hunt #6..#17 + rc-8 zero-trust frontend tests passed!');
 } finally {
   fs.rmSync(outDir, { recursive: true, force: true });
 }
