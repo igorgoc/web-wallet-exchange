@@ -6,6 +6,9 @@
   Referrer-Policy: strict-origin-when-cross-origin
   Permissions-Policy: camera=(), microphone=(), geolocation=()
 
+/guardian-pause
+  Cache-Control: no-store, max-age=0
+
 /guardian-pause.html
   Cache-Control: no-store, max-age=0
 

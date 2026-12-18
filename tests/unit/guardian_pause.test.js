@@ -302,3 +302,71 @@ test('8. rc-7: Confirmed pause resets pauseInFlight so refreshing after later un
   assert.equal(els.vaultStatus.textContent, 'ACTIVE');
   assert.equal(els.pauseBtn.disabled, false, 'pauseInFlight must reset after confirmed pause so future incidents can be paused');
 });
+
+test('9. rc-8 (Hunt #16 L-2): One fast stale/malicious RPC claiming PAUSED cannot disable pauseBtn while honest RPCs say ACTIVE', async () => {
+  const { els } = createHarness({
+    fetchImpl: async (url) => {
+      // First RPC responds immediately with stale PAUSED=1; other RPCs respond slightly later with ACTIVE=0
+      if (String(url).includes('publicnode')) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({ jsonrpc: '2.0', id: 1, result: '0x' + '0'.repeat(63) + '1' }),
+        };
+      }
+      await new Promise((r) => setTimeout(r, 15));
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({ jsonrpc: '2.0', id: 1, result: '0x' + '0'.repeat(64) }),
+      };
+    },
+    ethereumImpl: {
+      request: async ({ method }) => {
+        if (method === 'eth_requestAccounts') return [GUARDIAN_ADDR];
+        if (method === 'eth_chainId') return '0x61';
+        throw new Error('unexpected wallet call: ' + method);
+      },
+    },
+  });
+
+  await els.connectBtn.trigger('click');
+  assert.equal(els.vaultStatus.textContent, 'ACTIVE', 'Any honest ACTIVE RPC must win over a single stale PAUSED RPC');
+  assert.equal(els.pauseBtn.disabled, false, 'pauseBtn must remain ENABLED when honest RPCs report ACTIVE');
+});
+
+test('10. rc-8 (Hunt #17 L-3): Post-broadcast confirmation timeout keeps pauseBtn disabled until explicit Refresh confirms ACTIVE', async () => {
+  let rpcsHealthy = false;
+  const { els } = createHarness({
+    fetchImpl: async () => {
+      if (!rpcsHealthy) throw new Error('RPC timeout');
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({ jsonrpc: '2.0', id: 1, result: '0x' + '0'.repeat(64) }),
+      };
+    },
+    ethereumImpl: {
+      request: async ({ method }) => {
+        if (method === 'eth_requestAccounts' || method === 'eth_accounts') return [GUARDIAN_ADDR];
+        if (method === 'eth_chainId') return '0x61';
+        if (method === 'eth_call') throw new Error('Wallet eth_call unreachable');
+        if (method === 'eth_sendTransaction') return '0x' + 'de'.repeat(32);
+        throw new Error('unexpected wallet call: ' + method);
+      },
+    },
+  });
+
+  await els.connectBtn.trigger('click');
+  assert.equal(els.pauseBtn.disabled, false, 'Fail-open allows initial pause broadcast');
+
+  await els.pauseBtn.trigger('click');
+  assert.equal(els.pauseBtn.disabled, true, 'Must stay disabled after timeout while tx may still be pending');
+  assert.match(els.logBox.textContent, /Check BscScan/i);
+
+  // Explicit Refresh after RPC recovers and confirms ACTIVE re-enables pauseBtn
+  rpcsHealthy = true;
+  await els.refreshBtn.trigger('click');
+  assert.equal(els.vaultStatus.textContent, 'ACTIVE');
+  assert.equal(els.pauseBtn.disabled, false, 'Explicit Refresh confirming ACTIVE must re-enable pauseBtn');
+});
