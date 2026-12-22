@@ -81,7 +81,7 @@ const explorerBaseURL = computed(()=> networkState.currentNetworkProfile.chainEx
 const payloadExplorerURL = computed(()=> networkState.currentNetworkProfile.chainExplorer.payloadInfoRoute);
 
 const goPayloadExplorer = (payload:string)=>{
-  window.open(explorerBaseURL.value + payloadExplorerURL.value + "/" + payload, "_blank");
+  window.open(explorerBaseURL.value + payloadExplorerURL.value + "/" + payload, "_blank", "noopener,noreferrer");
 }
 
 const hashLockTxnPayload = computed(() =>{

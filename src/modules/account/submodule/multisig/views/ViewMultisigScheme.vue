@@ -294,7 +294,7 @@ setup(p){
       return ''
     }
     if(!findAccountWithAddress(address,true)){
-      window.open(networkState.currentNetworkProfile.chainExplorer.url + '/' + networkState.currentNetworkProfile.chainExplorer.addressRoute + '/' + address)
+      window.open(networkState.currentNetworkProfile.chainExplorer.url + '/' + networkState.currentNetworkProfile.chainExplorer.addressRoute + '/' + address, "_blank", "noopener,noreferrer")
     }
   }
 

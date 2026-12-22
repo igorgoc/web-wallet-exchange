@@ -558,12 +558,10 @@ export class WalletUtils {
                     account.algo == "pass:bip32" ? WalletAlgorithm.Pass_bip32 : account.algo
                 )
             ) {
-                console.log('fail');
                 return false;
             }
             else {
                 if (!ChainUtils.isPrivateKeyValid(common.privateKey)) {
-                    console.log("Not valid private key");
                     return false;
                 }
                 else {

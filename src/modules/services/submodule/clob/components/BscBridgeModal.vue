@@ -381,7 +381,45 @@
 
 <script setup lang="ts">
 import { ref, computed, watch, onUnmounted } from 'vue';
-import axios from 'axios';
+// Native fetch JSON helper (eliminates undeclared phantom axios dependency — Review H-2)
+async function bridgeFetchJson(
+  method: 'GET' | 'POST',
+  url: string,
+  options: { params?: Record<string, any>; body?: any; timeout?: number } = {}
+): Promise<{ data: any; status: number }> {
+  let finalUrl = url;
+  if (options.params && Object.keys(options.params).length > 0) {
+    const qs = new URLSearchParams();
+    for (const [k, v] of Object.entries(options.params)) {
+      if (v !== undefined && v !== null && v !== '') qs.set(k, String(v));
+    }
+    const qsStr = qs.toString();
+    if (qsStr) finalUrl += (finalUrl.includes('?') ? '&' : '?') + qsStr;
+  }
+  const controller = new AbortController();
+  const timeoutMs = Number(options.timeout || 10000);
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const res = await fetch(finalUrl, {
+      method,
+      headers: method === 'POST' ? { 'Content-Type': 'application/json' } : undefined,
+      body: method === 'POST' ? JSON.stringify(options.body ?? {}) : undefined,
+      signal: controller.signal,
+    });
+    let data: any = null;
+    try {
+      data = await res.json();
+    } catch (_) {}
+    if (!res.ok) {
+      const err: any = new Error(data?.error || `HTTP ${res.status}`);
+      err.response = { status: res.status, data };
+      throw err;
+    }
+    return { data, status: res.status };
+  } finally {
+    clearTimeout(timer);
+  }
+}
 import { ethers } from 'ethers';
 import { validateSiriusDepositAddress } from '../siriusAddressValidation';
 import {
@@ -609,7 +647,7 @@ async function loadBridgeData() {
   }
 
   try {
-    const infoRes = await axios.get(`${reqApiBase}/api/bridge/info`, { timeout: 6000 });
+    const infoRes = await bridgeFetchJson('GET', `${reqApiBase}/api/bridge/info`, { timeout: 6000 });
     if (!isBridgeModalAlive || reqSeq !== bridgeLoadSeq || props.apiBase !== reqApiBase) return;
     if (!reqSiriusAddr && Number(infoRes.data?.sirius?.networkType) === 184) {
       expectedNetType = 184;
@@ -648,7 +686,7 @@ async function loadBridgeData() {
       return;
     }
     try {
-      const depRes = await axios.get(`${reqApiBase}/api/bridge/deposit-address`, {
+      const depRes = await bridgeFetchJson('GET', `${reqApiBase}/api/bridge/deposit-address`, {
         params: { siriusAddress: addrCheck.address },
         timeout: 6000,
       });
@@ -680,7 +718,7 @@ async function fetchReserves(force = false) {
   if (!props.apiBase) return;
   loadingReserves.value = true;
   try {
-    const res = await axios.get(`${props.apiBase}/api/bridge/reserves`, {
+    const res = await bridgeFetchJson('GET', `${props.apiBase}/api/bridge/reserves`, {
       params: force ? { refresh: '1' } : {},
       timeout: 8000,
     });
@@ -696,7 +734,7 @@ async function fetchTransfers() {
   const reqSeq = ++transfersReqSeq;
   const reqAddr = props.siriusAddress;
   try {
-    const res = await axios.get(`${props.apiBase}/api/bridge/transfers`, {
+    const res = await bridgeFetchJson('GET', `${props.apiBase}/api/bridge/transfers`, {
       params: { address: reqAddr, limit: 20 },
       timeout: 6000,
     });
@@ -740,9 +778,11 @@ async function fetchWithdrawQuote() {
     return;
   }
   try {
-    const res = await axios.post(`${props.apiBase}/api/bridge/withdraw/quote`, {
-      token: reqToken,
-      amount: reqAmount,
+    const res = await bridgeFetchJson('POST', `${props.apiBase}/api/bridge/withdraw/quote`, {
+      body: {
+        token: reqToken,
+        amount: reqAmount,
+      },
     });
     if (reqSeq !== quoteReqSeq || !isBridgeModalAlive) return;
     withdrawQuote.value = res.data;
@@ -757,8 +797,10 @@ async function verifyManualDeposit() {
   verifyingDeposit.value = true;
   setNotice('');
   try {
-    const res = await axios.post(`${props.apiBase}/api/bridge/deposit/verify`, {
-      bscTxHash: manualBscTxHash.value.trim(),
+    const res = await bridgeFetchJson('POST', `${props.apiBase}/api/bridge/deposit/verify`, {
+      body: {
+        bscTxHash: manualBscTxHash.value.trim(),
+      },
     });
     const d = res.data;
     setNotice(
@@ -930,10 +972,12 @@ async function submitSiriusWithdraw() {
     if (requestedWithdrawFloat > availableBal + 1e-9) {
       throw new Error(`Insufficient ${reqToken} balance (available: ${availableBal.toFixed(reqToken === 'BNB' ? 6 : 2)} ${reqToken})`);
     }
-    const instrRes = await axios.post(`${props.apiBase}/api/bridge/withdraw/quote`, {
-      token: reqToken,
-      amount: reqWithdrawAmountStr,
-      bscRecipient: recipient,
+    const instrRes = await bridgeFetchJson('POST', `${props.apiBase}/api/bridge/withdraw/quote`, {
+      body: {
+        token: reqToken,
+        amount: reqWithdrawAmountStr,
+        bscRecipient: recipient,
+      },
     });
     if (
       !isBridgeModalAlive ||
@@ -1008,7 +1052,7 @@ async function submitSiriusWithdraw() {
         // 1. Check Sirius L1 confirmation quickly if not yet confirmed on Sirius
         if (withdrawTracker.value && !withdrawTracker.value.siriusConfirmed) {
           try {
-            const stRes = await axios.get(`${props.apiBase}/api/l1-exchange/tx-status`, {
+            const stRes = await bridgeFetchJson('GET', `${props.apiBase}/api/l1-exchange/tx-status`, {
               params: { hash: txHash },
               timeout: 6000,
             });
@@ -1021,7 +1065,9 @@ async function submitSiriusWithdraw() {
         // 2. Ask bridge to verify / sign / release once Sirius is confirmed (or after 10s)
         if (withdrawTracker.value?.siriusConfirmed || pollAttempts >= 2) {
           try {
-            const vRes = await axios.post(`${props.apiBase}/api/bridge/withdraw/verify`, { siriusTxHash: txHash });
+            const vRes = await bridgeFetchJson('POST', `${props.apiBase}/api/bridge/withdraw/verify`, {
+              body: { siriusTxHash: txHash },
+            });
             if (!isBridgeModalAlive || pollSeq !== withdrawPollSeq) return;
             const vd = vRes.data || {};
             const tr = vd.transfer || vd;
@@ -1053,8 +1099,9 @@ async function submitSiriusWithdraw() {
         // 3. Also check /api/bridge/transfers so background relayer completion is picked up immediately
         try {
           const cleanSiriusAddr = String(props.siriusAddress || '').replace(/[- ]/g, '').toUpperCase();
-          const tRes = await axios.get(`${props.apiBase}/api/bridge/transfers`, {
-            params: cleanSiriusAddr ? { address: cleanSiriusAddr, limit: 20 } : { limit: 20 },
+          if (!cleanSiriusAddr) return;
+          const tRes = await bridgeFetchJson('GET', `${props.apiBase}/api/bridge/transfers`, {
+            params: { address: cleanSiriusAddr, limit: 20 },
             timeout: 6000,
           });
           if (!isBridgeModalAlive || pollSeq !== withdrawPollSeq) return;
@@ -1142,7 +1189,11 @@ async function claimWithdrawOnBsc(proof: any, expectedMeta?: { siriusTxHash?: st
     if (expRecip && ethers.isAddress(expRecip) && String(v.recipient).toLowerCase() !== expRecip.toLowerCase()) {
       throw new Error('Security refusal: proof recipient does not match your withdrawal BSC destination');
     }
-    const minThreshold = Math.max(1, Number(bridgeInfo.value?.quorum?.threshold || (activeNetType === 184 ? 2 : 1)));
+    const srvThreshold = Number(bridgeInfo.value?.quorum?.threshold || 0);
+    const minThreshold = Math.max(
+      pins.minQuorumThreshold,
+      Number.isInteger(srvThreshold) ? srvThreshold : 0
+    );
     if (!Array.isArray(proof.signatures) || proof.signatures.length < minThreshold) {
       throw new Error(`Security refusal: proof contains fewer than ${minThreshold} validator signature(s)`);
     }

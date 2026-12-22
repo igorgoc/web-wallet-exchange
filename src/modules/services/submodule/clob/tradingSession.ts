@@ -28,30 +28,42 @@ export function createMemoryTradingSession(
 ): MemoryTradingSession {
   let keyInMemory: string | null = null;
   let timer: ReturnType<typeof setTimeout> | null = null;
+  let expireHandler: (() => void) | undefined = undefined;
 
   function clear() {
     keyInMemory = null;
+    expireHandler = undefined;
     if (timer !== null) {
       clearTimeout(timer);
       timer = null;
     }
   }
 
-  function setKey(privateKeyHex: string, onExpire?: () => void) {
-    keyInMemory = privateKeyHex;
+  function scheduleExpiry() {
     if (timer !== null) {
       clearTimeout(timer);
       timer = null;
     }
     timer = setTimeout(() => {
+      const cb = expireHandler;
       clear();
-      if (typeof onExpire === 'function') {
-        onExpire();
+      if (typeof cb === 'function') {
+        cb();
       }
     }, inactivityMs);
   }
 
+  function setKey(privateKeyHex: string, onExpire?: () => void) {
+    keyInMemory = privateKeyHex;
+    expireHandler = onExpire;
+    scheduleExpiry();
+  }
+
   function getKey(): string | null {
+    // Review L-1: Refresh inactivity timer on active key reads so timeout is true sliding inactivity
+    if (keyInMemory !== null) {
+      scheduleExpiry();
+    }
     return keyInMemory;
   }
 

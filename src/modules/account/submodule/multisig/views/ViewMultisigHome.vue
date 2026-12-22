@@ -192,7 +192,7 @@ const navigate = (address) => {
     return ''
   }
   if (!findAccountWithAddress(address)) {
-    window.open(networkState.currentNetworkProfile.chainExplorer.url + '/' + networkState.currentNetworkProfile.chainExplorer.addressRoute + '/' + address)
+    window.open(networkState.currentNetworkProfile.chainExplorer.url + '/' + networkState.currentNetworkProfile.chainExplorer.addressRoute + '/' + address, "_blank", "noopener,noreferrer")
   }
 }
 
@@ -259,7 +259,7 @@ const onNodeSelect = (node) => {
     return ''
   }
   if (!findAccountWithAddress(node.data)) {
-    window.open(networkState.currentNetworkProfile.chainExplorer.url + '/' + networkState.currentNetworkProfile.chainExplorer.addressRoute + '/' + node.data)
+    window.open(networkState.currentNetworkProfile.chainExplorer.url + '/' + networkState.currentNetworkProfile.chainExplorer.addressRoute + '/' + node.data, "_blank", "noopener,noreferrer")
   }
 }
 

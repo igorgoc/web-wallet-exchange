@@ -370,3 +370,39 @@ test('10. rc-8 (Hunt #17 L-3): Post-broadcast confirmation timeout keeps pauseBt
   assert.equal(els.vaultStatus.textContent, 'ACTIVE');
   assert.equal(els.pauseBtn.disabled, false, 'Explicit Refresh confirming ACTIVE must re-enable pauseBtn');
 });
+
+test('11. rc-9 (Hunt #19 I-1): accountsChanged empty disables pauseBtn, reconnect re-checks ACTIVE and re-enables pauseBtn', async () => {
+  const listeners = {};
+  const { els } = createHarness({
+    fetchImpl: async () => ({
+      ok: true,
+      status: 200,
+      json: async () => ({ jsonrpc: '2.0', id: 1, result: '0x' + '0'.repeat(64) }),
+    }),
+    ethereumImpl: {
+      request: async ({ method }) => {
+        if (method === 'eth_requestAccounts' || method === 'eth_accounts') return [GUARDIAN_ADDR];
+        if (method === 'eth_chainId') return '0x61';
+        if (method === 'eth_call') return '0x' + '0'.repeat(64);
+        throw new Error('unexpected wallet call: ' + method);
+      },
+      on: (ev, cb) => {
+        listeners[ev] = cb;
+      },
+    },
+  });
+
+  await els.connectBtn.trigger('click');
+  assert.equal(els.pauseBtn.disabled, false, 'pauseBtn enabled after connect');
+  assert.equal(typeof listeners.accountsChanged, 'function');
+
+  // Disconnect account -> disables pauseBtn
+  listeners.accountsChanged([]);
+  assert.equal(els.pauseBtn.disabled, true, 'Empty accountsChanged must disable pauseBtn');
+
+  // Reconnect account -> triggers readPausedState() and re-enables pauseBtn on ACTIVE
+  listeners.accountsChanged([GUARDIAN_ADDR]);
+  await new Promise((r) => setTimeout(r, 30));
+  assert.equal(els.vaultStatus.textContent, 'ACTIVE');
+  assert.equal(els.pauseBtn.disabled, false, 'Reconnected account must re-enable pauseBtn when Vault is ACTIVE');
+});
