@@ -223,6 +223,12 @@
                 @click="activeTab = 'orders'"
               >
                 Open Orders ({{ displayedOpenOrders.length }})
+                <span
+                  class="ml-1 text-[11px] text-slate-400 hover:text-slate-200 cursor-help select-none"
+                  :title="L1_SINGLE_OFFER_TOOLTIP"
+                  aria-label="Sirius L1 limit order rule"
+                  @click.stop
+                >ⓘ</span>
               </button>
               <button 
                 class="tab-btn" 
@@ -708,6 +714,15 @@
             <strong>Price Warning:</strong> Your price is <strong>{{ fatFingerCheck.worsePct }}%</strong> {{ orderSide === 'buy' ? 'above' : 'below' }} {{ fatFingerCheck.referenceLabel.toLowerCase() }} ({{ formatCleanPrice(fatFingerCheck.fairPrice) }}).
           </div>
 
+          <!-- Contextual Notice: Replacing Existing Same-Side L1 Limit Order -->
+          <div
+            v-if="existingSameSideLimitOrder"
+            class="mb-2 px-2.5 py-1.5 rounded bg-slate-800/70 border border-slate-700/80 text-[11px] text-slate-300 leading-snug"
+            :title="L1_SINGLE_OFFER_TOOLTIP"
+          >
+            Sirius L1 allows 1 open {{ orderSide === 'buy' ? 'Buy' : 'Sell' }} limit order per pair — this will replace your current order ({{ formatCleanPrice(existingSameSideLimitOrder.price) }}).
+          </div>
+
           <!-- Order Summary -->
           <div class="summary-box mb-3">
             <div class="summary-row">
@@ -749,13 +764,16 @@
           >
             <span v-if="isSubmitting" class="flex items-center justify-center gap-2">
               <span class="inline-block w-3 h-3 border-2 border-white border-t-transparent rounded-full animate-spin"></span>
-              <span>Placing Order...</span>
+              <span>{{ existingSameSideLimitOrder ? 'Updating Order...' : 'Placing Order...' }}</span>
             </span>
             <span v-else-if="!orderAmount || Number(orderAmount) <= 0">
               Enter Amount
             </span>
             <span v-else-if="isInsufficientTotalBalance">
               {{ orderSide === 'buy' ? `Insufficient ${quoteSymbol}` : `Insufficient ${baseSymbol}` }}
+            </span>
+            <span v-else-if="existingSameSideLimitOrder">
+              {{ orderSide === 'buy' ? 'Replace Buy Order' : 'Replace Sell Order' }}
             </span>
             <span v-else>{{ orderSide === 'buy' ? `Buy ${baseSymbol}` : `Sell ${baseSymbol}` }}</span>
           </button>
@@ -1018,6 +1036,14 @@
             <strong>Price Warning:</strong> {{ fatFingerCheck.worsePct }}% {{ orderSide === 'buy' ? 'above' : 'below' }} {{ fatFingerCheck.referenceLabel.toLowerCase() }} ({{ formatCleanPrice(fatFingerCheck.fairPrice) }}).
           </div>
 
+          <div
+            v-if="existingSameSideLimitOrder"
+            class="mb-2 px-2.5 py-1.5 rounded bg-slate-800/70 border border-slate-700/80 text-[11px] text-slate-300 leading-snug"
+            :title="L1_SINGLE_OFFER_TOOLTIP"
+          >
+            Sirius L1 allows 1 open {{ orderSide === 'buy' ? 'Buy' : 'Sell' }} limit order per pair — this will replace your current order ({{ formatCleanPrice(existingSameSideLimitOrder.price) }}).
+          </div>
+
           <!-- Order Total / Fee Details -->
           <div class="summary-box my-2 py-1.5 px-3 text-xs">
             <div class="summary-row flex justify-between">
@@ -1060,10 +1086,11 @@
           >
             <span v-if="isSubmitting" class="flex items-center justify-center gap-1.5">
               <span class="inline-block w-3.5 h-3.5 border-2 border-white border-t-transparent rounded-full animate-spin"></span>
-              <span>Placing Order...</span>
+              <span>{{ existingSameSideLimitOrder ? 'Updating Order...' : 'Placing Order...' }}</span>
             </span>
             <span v-else-if="!orderAmount || Number(orderAmount) <= 0">Enter Amount</span>
             <span v-else-if="isInsufficientTotalBalance">Insufficient {{ orderSide === 'buy' ? quoteSymbol : baseSymbol }}</span>
+            <span v-else-if="existingSameSideLimitOrder">{{ orderSide === 'buy' ? 'Replace Buy Order' : 'Replace Sell Order' }}</span>
             <span v-else>{{ orderSide === 'buy' ? `Buy ${baseSymbol}` : `Sell ${baseSymbol}` }}</span>
           </button>
         </div>
@@ -1193,6 +1220,12 @@
                 @click="activeTab = 'orders'"
               >
                 Open Orders ({{ displayedOpenOrders.length }})
+                <span
+                  class="ml-1 text-[11px] text-slate-400 hover:text-slate-200 cursor-help select-none"
+                  :title="L1_SINGLE_OFFER_TOOLTIP"
+                  aria-label="Sirius L1 limit order rule"
+                  @click.stop
+                >ⓘ</span>
               </button>
               <button 
                 type="button"
@@ -2880,6 +2913,23 @@ const displayedOpenOrders = computed<OpenOrder[]>(() => {
   }
 
   return [...pendingRows, ...confirmedOrders];
+});
+
+const L1_SINGLE_OFFER_TOOLTIP =
+  'Sirius L1 supports 1 active Buy and 1 active Sell limit order per pair per wallet (0% maker fee). Submitting a new limit order on the same side updates your open order. Need multiple price levels? Use a second account in your wallet.';
+
+const existingSameSideLimitOrder = computed<OpenOrder | null>(() => {
+  if (orderType.value !== 'Limit' || isTwoHopPair.value || !activeAccount.value) return null;
+  const activePairParam = (selectedPair.value || 'XPX/USDT').toLowerCase().replace('/', '_');
+  const targetSide: 'Buy' | 'Sell' = orderSide.value === 'sell' ? 'Sell' : 'Buy';
+  return (
+    displayedOpenOrders.value.find(
+      (o) =>
+        String(o.pair || activePairParam).toLowerCase() === activePairParam &&
+        o.side === targetSide &&
+        !String(o.status || '').toLowerCase().includes('cancel')
+    ) || null
+  );
 });
 
 interface DisplayedMyTrade extends TradeEntry {
