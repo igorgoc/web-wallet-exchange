@@ -224,11 +224,17 @@
               >
                 Open Orders ({{ displayedOpenOrders.length }})
                 <span
-                  class="ml-1 text-[11px] text-slate-400 hover:text-slate-200 cursor-help select-none"
+                  role="button"
+                  tabindex="0"
+                  class="open-orders-info-btn"
+                  :class="{ active: showOpenOrdersInfo }"
                   :title="L1_SINGLE_OFFER_TOOLTIP"
-                  aria-label="Sirius L1 limit order rule"
-                  @click.stop
-                >ⓘ</span>
+                  :aria-expanded="showOpenOrdersInfo"
+                  aria-label="How Sirius L1 limit orders work"
+                  @click.stop="toggleOpenOrdersInfo"
+                  @keydown.enter.stop.prevent="toggleOpenOrdersInfo"
+                  @keydown.space.stop.prevent="toggleOpenOrdersInfo"
+                >i</span>
               </button>
               <button 
                 class="tab-btn" 
@@ -250,6 +256,22 @@
           </div>
 
           <div class="tab-content">
+            <!-- Clickable Sirius L1 Order Rule Info Box -->
+            <div v-if="showOpenOrdersInfo" class="open-orders-info-banner">
+              <div class="flex items-start justify-between gap-3">
+                <p class="text-[11px] text-slate-200 leading-relaxed m-0">
+                  <strong class="text-emerald-300">Sirius L1 Order Rule:</strong>
+                  Each wallet can hold <strong>1 active Buy</strong> and <strong>1 active Sell</strong> limit order per pair on-chain (<strong>0% maker fee</strong> on fills). Placing a new limit order on the same side automatically replaces your current open order.
+                  <span class="text-slate-400">Want multiple price levels? Use a second account in your wallet.</span>
+                </p>
+                <button
+                  type="button"
+                  class="text-slate-400 hover:text-white text-sm leading-none px-1 shrink-0"
+                  aria-label="Close order rule info"
+                  @click="showOpenOrdersInfo = false"
+                >×</button>
+              </div>
+            </div>
             <!-- Open Orders Table -->
             <div v-if="activeTab === 'orders'" class="table-container">
               <table class="clob-table">
@@ -714,15 +736,6 @@
             <strong>Price Warning:</strong> Your price is <strong>{{ fatFingerCheck.worsePct }}%</strong> {{ orderSide === 'buy' ? 'above' : 'below' }} {{ fatFingerCheck.referenceLabel.toLowerCase() }} ({{ formatCleanPrice(fatFingerCheck.fairPrice) }}).
           </div>
 
-          <!-- Contextual Notice: Replacing Existing Same-Side L1 Limit Order -->
-          <div
-            v-if="existingSameSideLimitOrder"
-            class="mb-2 px-2.5 py-1.5 rounded bg-slate-800/70 border border-slate-700/80 text-[11px] text-slate-300 leading-snug"
-            :title="L1_SINGLE_OFFER_TOOLTIP"
-          >
-            Sirius L1 allows 1 open {{ orderSide === 'buy' ? 'Buy' : 'Sell' }} limit order per pair — this will replace your current order ({{ formatCleanPrice(existingSameSideLimitOrder.price) }}).
-          </div>
-
           <!-- Order Summary -->
           <div class="summary-box mb-3">
             <div class="summary-row">
@@ -1036,14 +1049,6 @@
             <strong>Price Warning:</strong> {{ fatFingerCheck.worsePct }}% {{ orderSide === 'buy' ? 'above' : 'below' }} {{ fatFingerCheck.referenceLabel.toLowerCase() }} ({{ formatCleanPrice(fatFingerCheck.fairPrice) }}).
           </div>
 
-          <div
-            v-if="existingSameSideLimitOrder"
-            class="mb-2 px-2.5 py-1.5 rounded bg-slate-800/70 border border-slate-700/80 text-[11px] text-slate-300 leading-snug"
-            :title="L1_SINGLE_OFFER_TOOLTIP"
-          >
-            Sirius L1 allows 1 open {{ orderSide === 'buy' ? 'Buy' : 'Sell' }} limit order per pair — this will replace your current order ({{ formatCleanPrice(existingSameSideLimitOrder.price) }}).
-          </div>
-
           <!-- Order Total / Fee Details -->
           <div class="summary-box my-2 py-1.5 px-3 text-xs">
             <div class="summary-row flex justify-between">
@@ -1098,12 +1103,34 @@
         <!-- Collapsible Open Orders Drawer at bottom of Trade Tab -->
         <div class="mobile-open-orders-card mt-3">
           <div class="flex justify-between items-center px-3 py-2 border-b border-[#14221c]">
-            <span class="text-xs font-bold text-slate-200">
+            <span class="text-xs font-bold text-slate-200 inline-flex items-center">
               Open Orders ({{ displayedOpenOrders.length }})
+              <button
+                type="button"
+                class="open-orders-info-btn"
+                :class="{ active: showOpenOrdersInfo }"
+                :aria-expanded="showOpenOrdersInfo"
+                aria-label="How Sirius L1 limit orders work"
+                @click="toggleOpenOrdersInfo"
+              >i</button>
             </span>
             <button type="button" class="text-xs text-emerald-400 hover:underline" @click="mobileTradeTab = 'orders'; activeTab = 'orders'">
               View All ({{ displayedOpenOrders.length }}) →
             </button>
+          </div>
+          <div v-if="showOpenOrdersInfo" class="open-orders-info-banner">
+            <div class="flex items-start justify-between gap-2">
+              <p class="text-[11px] text-slate-200 leading-relaxed m-0">
+                <strong class="text-emerald-300">Sirius L1 Order Rule:</strong>
+                Each wallet holds <strong>1 active Buy</strong> and <strong>1 active Sell</strong> limit order per pair (<strong>0% maker fee</strong>). A new limit order on the same side replaces your open order.
+              </p>
+              <button
+                type="button"
+                class="text-slate-400 hover:text-white text-sm leading-none px-1 shrink-0"
+                aria-label="Close order rule info"
+                @click="showOpenOrdersInfo = false"
+              >×</button>
+            </div>
           </div>
           <div v-if="displayedOpenOrders.length > 0" class="divide-y divide-slate-800/40">
             <div v-for="order in displayedOpenOrders.slice(0, 2)" :key="order.id" class="px-3 py-2 flex justify-between items-center text-xs gap-2">
@@ -1221,11 +1248,17 @@
               >
                 Open Orders ({{ displayedOpenOrders.length }})
                 <span
-                  class="ml-1 text-[11px] text-slate-400 hover:text-slate-200 cursor-help select-none"
+                  role="button"
+                  tabindex="0"
+                  class="open-orders-info-btn"
+                  :class="{ active: showOpenOrdersInfo }"
                   :title="L1_SINGLE_OFFER_TOOLTIP"
-                  aria-label="Sirius L1 limit order rule"
-                  @click.stop
-                >ⓘ</span>
+                  :aria-expanded="showOpenOrdersInfo"
+                  aria-label="How Sirius L1 limit orders work"
+                  @click.stop="toggleOpenOrdersInfo"
+                  @keydown.enter.stop.prevent="toggleOpenOrdersInfo"
+                  @keydown.space.stop.prevent="toggleOpenOrdersInfo"
+                >i</span>
               </button>
               <button 
                 type="button"
@@ -1249,6 +1282,22 @@
           </div>
 
           <div class="tab-content">
+            <!-- Clickable Sirius L1 Order Rule Info Box (Mobile Orders Tab) -->
+            <div v-if="showOpenOrdersInfo" class="open-orders-info-banner">
+              <div class="flex items-start justify-between gap-2">
+                <p class="text-[11px] text-slate-200 leading-relaxed m-0">
+                  <strong class="text-emerald-300">Sirius L1 Order Rule:</strong>
+                  Each wallet can hold <strong>1 active Buy</strong> and <strong>1 active Sell</strong> limit order per pair on-chain (<strong>0% maker fee</strong> on fills). Placing a new limit order on the same side automatically replaces your current open order.
+                  <span class="text-slate-400">Want multiple price levels? Use a second account in your wallet.</span>
+                </p>
+                <button
+                  type="button"
+                  class="text-slate-400 hover:text-white text-sm leading-none px-1 shrink-0"
+                  aria-label="Close order rule info"
+                  @click="showOpenOrdersInfo = false"
+                >×</button>
+              </div>
+            </div>
             <!-- Open Orders Cards -->
             <div v-if="activeTab === 'orders'" class="table-container">
               <div v-if="displayedOpenOrders.length === 0" class="empty-state py-12">
@@ -2917,6 +2966,14 @@ const displayedOpenOrders = computed<OpenOrder[]>(() => {
 
 const L1_SINGLE_OFFER_TOOLTIP =
   'Sirius L1 supports 1 active Buy and 1 active Sell limit order per pair per wallet (0% maker fee). Submitting a new limit order on the same side updates your open order. Need multiple price levels? Use a second account in your wallet.';
+
+const showOpenOrdersInfo = ref(false);
+function toggleOpenOrdersInfo() {
+  showOpenOrdersInfo.value = !showOpenOrdersInfo.value;
+  if (showOpenOrdersInfo.value) {
+    activeTab.value = 'orders';
+  }
+}
 
 const existingSameSideLimitOrder = computed<OpenOrder | null>(() => {
   if (orderType.value !== 'Limit' || isTwoHopPair.value || !activeAccount.value) return null;
@@ -5696,6 +5753,40 @@ onUnmounted(() => {
   border-radius: 7px;
   border: 1px solid #16241f;
   gap: 2px;
+}
+
+.open-orders-info-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 17px;
+  height: 17px;
+  margin-left: 6px;
+  border-radius: 9999px;
+  background: rgba(16, 185, 129, 0.16);
+  border: 1px solid rgba(52, 211, 153, 0.55);
+  color: #6ee7b7;
+  font-size: 10px;
+  font-weight: 800;
+  font-style: normal;
+  line-height: 1;
+  cursor: pointer;
+  vertical-align: middle;
+  transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease, transform 0.12s ease;
+}
+
+.open-orders-info-btn:hover,
+.open-orders-info-btn.active {
+  background: rgba(16, 185, 129, 0.34);
+  border-color: #34d399;
+  color: #ffffff;
+  transform: scale(1.05);
+}
+
+.open-orders-info-banner {
+  padding: 8px 12px;
+  background: rgba(16, 185, 129, 0.08);
+  border-bottom: 1px solid rgba(52, 211, 153, 0.28);
 }
 
 .tab-btn {
