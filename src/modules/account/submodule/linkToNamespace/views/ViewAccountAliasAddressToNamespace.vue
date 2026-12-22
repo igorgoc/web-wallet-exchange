@@ -199,7 +199,7 @@ const err = ref("");
 const namespaceAddress = ref("");
 const showAddressError = ref(true);
 const addressErrorMsg = ref("");
-const passwordPattern = "^[^ ]{8,}$";
+const passwordPattern = "^.{8,}$";
 const addressPatternShort = "^[0-9A-Za-z]{40}$";
 const addressPatternLong = "^[0-9A-Za-z-]{46}$";
 const lockFund = computed(() => {

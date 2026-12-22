@@ -49,7 +49,7 @@ export default {
     const walletPassword = ref("");
     const showPasswdError = ref(false);
     const privKeyPattern = "^(0x|0X)?[a-fA-F0-9]{64}$";
-    const passwdPattern = "^[^ ]{8,}$";
+    const passwdPattern = "^.{8,}$";
     const router = useRouter();
     const disableCreate = computed(
       () => !(
@@ -83,10 +83,9 @@ export default {
           const verifyExistingAccount = walletState.currentLoggedInWallet.accounts.find((element) => element.publicKey == account.publicKey);
           if (verifyExistingAccount) {
             err.value = t('account.privateKeyExist');
-          } else {          
-            let password = WalletUtils.createPassword(walletPassword.value);
-            const wallet = WalletUtils.createAccountSimpleFromPrivateKey(accountName.value, password, privKey.value,AppState.networkType);
-            let walletAccount = new WalletAccount(accountName.value, account.publicKey, account.address.plain(), "pass:bip32", wallet.encryptedPrivateKey.encryptedKey, wallet.encryptedPrivateKey.iv);
+          } else {
+            const encV2 = WalletUtils.encryptPrivateKeyV2(walletPassword.value, privKey.value);
+            let walletAccount = new WalletAccount(accountName.value, account.publicKey, account.address.plain(), encV2.algo, encV2.encrypted, encV2.iv);
             // code for NIS 1 checking
             // if(nis1Swap.value == true){
             //   const Nis1 = WalletUtils.createNis1AccountWithPrivateKey(privKey.value);

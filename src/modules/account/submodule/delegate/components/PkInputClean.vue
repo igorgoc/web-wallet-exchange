@@ -74,7 +74,7 @@ export default{
     },
 
     blurInputPassword: function() {
-      var passwdPattern = "^[^ ]{8,}$";
+      var passwdPattern = "^.{8,}$";
       if(this.modelValue == ''){
         this.borderColor = 'border-2 border-red-primary';
         this.pswdErr = true;

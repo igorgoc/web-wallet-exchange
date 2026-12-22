@@ -219,7 +219,7 @@ export default {
     const err = ref("");
     const disabledPassword = ref(false);
     const disabledDuration = ref(false);
-    const passwdPattern = "^[^ ]{8,}$";
+    const passwdPattern = "^.{8,}$";
     const showPasswdError = ref(false);
     const selectNamespace = ref("");
     const showDuration = ref(false);

@@ -60,7 +60,7 @@ const err = ref("");
 const walletPassword = ref("");
 const selectedWallet = ref<{ value: string; label: string } | null>(null);
 const showPasswdError = ref(false);
-const passwdPattern = "^[^ ]{8,}$";
+const passwdPattern = "^.{8,}$";
 const disableSignin = ref(false);
 
 // Auto-select first available wallet for active network

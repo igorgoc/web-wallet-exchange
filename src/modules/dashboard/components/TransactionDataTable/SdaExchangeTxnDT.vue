@@ -185,21 +185,24 @@ const explorerBaseURL = computed(
 const gotoHashExplorer = (hash: string) => {
   window.open(
     explorerBaseURL.value + hashExplorerURL.value + "/" + hash,
-    "_blank"
+    "_blank",
+    "noopener,noreferrer"
   );
 };
 
 const gotoNamespaceExplorer = (namespace: string) => {
   window.open(
     explorerBaseURL.value + namespaceExplorerURL.value + "/" + namespace,
-    "_blank"
+    "_blank",
+    "noopener,noreferrer"
   );
 };
 
 const gotoAssetExplorer = (assetIdHex: string) => {
   window.open(
     explorerBaseURL.value + assetExplorerURL.value + "/" + assetIdHex,
-    "_blank"
+    "_blank",
+    "noopener,noreferrer"
   );
 };
 const { t } = useI18n();

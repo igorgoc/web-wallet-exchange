@@ -236,7 +236,7 @@ export default defineComponent({
     }
 
     const gotoHashExplorer = (hash)=>{
-      window.open(explorerBaseURL.value + hashExplorerURL.value + "/" + hash, "_blank");
+      window.open(explorerBaseURL.value + hashExplorerURL.value + "/" + hash, "_blank", "noopener,noreferrer");
     }
 
     const constructValueDisplay = (data) => {

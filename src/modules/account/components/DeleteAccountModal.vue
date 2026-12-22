@@ -50,7 +50,7 @@ export default {
       const router = useRouter();
       let toggleModal = ref(false)
       let walletPasswd = ref('')
-      const passwdPattern = "^[^ ]{8,}$";
+      const passwdPattern = "^.{8,}$";
       const disableDelete = computed(() => !(walletPasswd.value.match(passwdPattern)));
       let err = ref('')
       const deleteAccount = () => {

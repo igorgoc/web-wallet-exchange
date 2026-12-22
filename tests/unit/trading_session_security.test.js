@@ -279,4 +279,63 @@ test('P1-7: siriusAddressValidation.ts checksum test vectors (valid V, valid X, 
     modalSrc.includes('validateSiriusDepositAddress'),
     'BscBridgeModal.vue must call validateSiriusDepositAddress before submitting deposits'
   );
+  assert.ok(
+    !modalSrc.includes("import axios from 'axios'"),
+    'BscBridgeModal.vue must not import undeclared phantom axios dependency (Review H-2)'
+  );
+});
+
+test('rc-9 (Review L-1): MemoryTradingSession refreshes inactivity timer on active getKey() reads', async () => {
+  const mod = loadTradingSessionModule({});
+  const session = mod.createMemoryTradingSession(70);
+  let expired = false;
+  session.setKey('b'.repeat(64), () => {
+    expired = true;
+  });
+
+  // Read key at 40ms -> resets 70ms inactivity window
+  await new Promise((r) => setTimeout(r, 40));
+  assert.strictEqual(session.getKey(), 'b'.repeat(64));
+
+  // At 85ms total (45ms after last read), session must STILL be active!
+  await new Promise((r) => setTimeout(r, 45));
+  assert.strictEqual(expired, false, 'Active getKey() read must slide inactivity timeout forward');
+  assert.strictEqual(session.getKey(), 'b'.repeat(64));
+
+  // After full 100ms of inactivity, session must lock & clear key
+  await new Promise((r) => setTimeout(r, 100));
+  assert.strictEqual(expired, true, 'Session must expire after true inactivity');
+  assert.strictEqual(session.getKey(), null);
+});
+
+test('rc-9 (Review H-1): chainProfileIntegrity pins canonical generationHash, networkType, apiNodes & HTTPS explorer', () => {
+  const srcPath = path.join(ROOT, 'src/util/chainProfileIntegrity.ts');
+  const transpiled = ts.transpileModule(fs.readFileSync(srcPath, 'utf8'), {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 },
+  }).outputText;
+  const modObj = { exports: {} };
+  vm.runInNewContext(transpiled, { module: modObj, exports: modObj.exports, URL }, { filename: 'chainProfileIntegrity.ts' });
+  const { verifyPresetChainProfile } = modObj.exports;
+
+  // Shipped public/chainProfile.json must pass for every preset
+  const shipped = JSON.parse(fs.readFileSync(path.join(ROOT, 'public/chainProfile.json'), 'utf8'));
+  for (const [name, data] of Object.entries(shipped)) {
+    const res = verifyPresetChainProfile(name, data);
+    assert.strictEqual(res.valid, true, `Shipped profile "${name}" must pass integrity check: ${res.error}`);
+  }
+
+  // Tampered generationHash MUST be rejected
+  const badGen = { ...shipped['Sirius Mainnet'], generationHash: '0'.repeat(64) };
+  assert.strictEqual(verifyPresetChainProfile('Sirius Mainnet', badGen).valid, false);
+
+  // Tampered apiNodes host MUST be rejected
+  const badHost = { ...shipped['Sirius Mainnet'], apiNodes: ['evil.attacker.example'] };
+  assert.strictEqual(verifyPresetChainProfile('Sirius Mainnet', badHost).valid, false);
+
+  // Tampered explorer URL (HTTP or unpinned host) MUST be rejected
+  const badExplorer = {
+    ...shipped['Sirius Mainnet'],
+    chainExplorer: { ...shipped['Sirius Mainnet'].chainExplorer, url: 'https://evil-explorer.example' },
+  };
+  assert.strictEqual(verifyPresetChainProfile('Sirius Mainnet', badExplorer).valid, false);
 });

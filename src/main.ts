@@ -14,6 +14,7 @@ import ToastService from 'primevue/toastservice';
 import { walletState } from './state/walletState';
 import { WalletStateUtils } from './state/utils/walletStateUtils';
 import { purgeLegacyTradingSessionKeys } from './modules/services/submodule/clob/tradingSession';
+import { verifyPresetChainProfile } from './util/chainProfileIntegrity';
 import { NetworkStateUtils } from './state/utils/networkStateUtils';
 import { ChainUtils } from './util/chainUtils';
 import { ChainAPICall } from './models/REST/chainAPICall';
@@ -158,10 +159,21 @@ const chainProfileIntegration = async () => {
     chainProfileNamesStore.saveToLocalStorage();
 
     for (const chainProfileName of chainProfileNames) {
+      let chainProfileData = chainProfilesData[chainProfileName];
+      const integrity = verifyPresetChainProfile(chainProfileName, chainProfileData);
+      if (!integrity.valid) {
+        console.error(`[Security] Rejecting untrusted remote chainProfile.json entry "${chainProfileName}": ${integrity.error}`);
+        const bundledFallback = (appSetting.chainProfile as any)?.[chainProfileName];
+        const fallbackCheck = bundledFallback ? verifyPresetChainProfile(chainProfileName, bundledFallback) : { valid: false };
+        if (fallbackCheck.valid) {
+          chainProfileData = bundledFallback;
+        } else {
+          continue;
+        }
+      }
       const chainProfileStore = new ChainProfile(chainProfileName);
 
       chainProfileStore.init();
-      const chainProfileData = chainProfilesData[chainProfileName];
 
       // Always ensure secured flag reflects active network definition (prevent spurious API key blocks)
       chainProfileStore.secured = Boolean(chainProfileData['secured']);

@@ -379,7 +379,7 @@ export default {
     const router = useRouter();
     const toast = useToast();
     const accAddress = ref(p.address);
-    const passwdPattern = "^[^ ]{8,}$";
+    const passwdPattern = "^.{8,}$";
     const internalInstance = getCurrentInstance();
     const chainAPICall = new ChainAPICall(
       ChainUtils.buildAPIEndpoint(

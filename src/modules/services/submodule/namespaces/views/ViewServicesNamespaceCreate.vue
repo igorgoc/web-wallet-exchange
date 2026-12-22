@@ -107,7 +107,7 @@ const namespaceErrorMessage = ref(t('namespace.validName'));
 const currentSelectedName = ref('');
 const disabledDuration = ref(false);
 const disabledClear = ref(false);
-const passwdPattern = "^[^ ]{8,}$";
+const passwdPattern = "^.{8,}$";
 const showPasswdError = ref(false);
 const maxNamespaceLength = computed(() => {
   if (networkState.currentNetworkProfileConfig) {

@@ -1,5 +1,11 @@
 import { networkState } from "../state/networkState"
 import { walletState } from "../state/walletState"
+import {
+    KEYSTORE_ALGO_V2,
+    isKeystoreV2,
+    encryptPrivateKeyV2,
+    decryptPrivateKeyV2,
+} from "./keystoreKdf"
 import { ChainUtils } from "../util/chainUtils"
 import { Wallet } from "../models/wallet"
 import { Wallets } from "../models/wallets"
@@ -545,34 +551,41 @@ export class WalletUtils {
 
         const account = wallet.accounts[0];
 
-        const common: SecretKeyPair = {
-            password: password,
-            privateKey: ""
-        };
-
         if (account) {
-            if (
-                !Crypto.passwordToPrivateKey(
-                    common,
-                    account,
-                    account.algo == "pass:bip32" ? WalletAlgorithm.Pass_bip32 : account.algo
-                )
-            ) {
-                console.log('fail');
+            const decryptedPrivKey = WalletUtils.decryptPrivateKey(
+                new Password(password),
+                account.encrypted,
+                account.iv
+            );
+            if (!decryptedPrivKey || !ChainUtils.isPrivateKeyValid(decryptedPrivKey)) {
                 return false;
             }
-            else {
-                if (!ChainUtils.isPrivateKeyValid(common.privateKey)) {
-                    console.log("Not valid private key");
-                    return false;
-                }
-                else {
-                    const checkingAddress = Account.createFromPrivateKey(common.privateKey, AppState.networkType,1).address.plain();
+            const checkingAddress = Account.createFromPrivateKey(decryptedPrivKey, AppState.networkType, 1).address.plain();
+            if (checkingAddress !== account.address) {
+                return false;
+            }
 
-                    if (checkingAddress !== account.address) {
-                        return false;
+            // Review C-1: Transparently upgrade any legacy unsalted SHA3-256 accounts in this wallet to salted scrypt-v2 on unlock
+            let upgradedAny = false;
+            for (const acc of wallet.accounts) {
+                if (acc && acc.encrypted && !isKeystoreV2(acc.encrypted)) {
+                    const accPriv = WalletUtils.decryptPrivateKey(new Password(password), acc.encrypted, acc.iv);
+                    if (accPriv && ChainUtils.isPrivateKeyValid(accPriv)) {
+                        const accAddr = Account.createFromPrivateKey(accPriv, AppState.networkType, 1).address.plain();
+                        if (accAddr === acc.address) {
+                            const v2 = encryptPrivateKeyV2(password, accPriv);
+                            acc.algo = v2.algo;
+                            acc.encrypted = v2.encrypted;
+                            acc.iv = v2.iv;
+                            upgradedAny = true;
+                        }
                     }
                 }
+            }
+            if (upgradedAny) {
+                try {
+                    walletState.wallets.savetoLocalStorage();
+                } catch (_) {}
             }
             return true;
         }
@@ -734,6 +747,10 @@ export class WalletUtils {
      * @returns {string}
      */
     static decryptPrivateKey(password: Password, encryptedKey: string, iv: string): string {
+        if (isKeystoreV2(encryptedKey)) {
+            return decryptPrivateKeyV2(password.value, encryptedKey, iv);
+        }
+
         const common: commonInterface = {
             password: password.value,
             privateKey: ''
@@ -746,6 +763,10 @@ export class WalletUtils {
 
         Crypto.passwordToPrivateKey(common, wallet, WalletAlgorithm.Pass_bip32);
         return common.privateKey;
+    }
+
+    static encryptPrivateKeyV2(password: string, privateKeyHex: string) {
+        return encryptPrivateKeyV2(password, privateKeyHex);
     }
 
     /**
@@ -2713,9 +2734,9 @@ export class WalletUtils {
 
     static addNewWallet(allWallets: Wallets, password: Password, walletName: string, networkName: string, networkType: NetworkType): tempNewWalletInterface {
         const account = Account.generateNewAccount(networkType);
-        const wallet = WalletUtils.createAccountSimpleFromPrivateKey(walletName, password, account.privateKey, networkType);
+        const encV2 = encryptPrivateKeyV2(password.value, account.privateKey);
         let walletAccounts: WalletAccount[] = [];
-        let walletAccount = new WalletAccount('Primary', account.publicKey, wallet.publicAccount.address.plain(), "pass:bip32", wallet.encryptedPrivateKey.encryptedKey, wallet.encryptedPrivateKey.iv);
+        let walletAccount = new WalletAccount('Primary', account.publicKey, account.address.plain(), KEYSTORE_ALGO_V2, encV2.encrypted, encV2.iv);
         walletAccount.isBrain = true;
         walletAccount.default = true;
         walletAccounts.push(walletAccount);
@@ -2734,9 +2755,9 @@ export class WalletUtils {
 
     static addNewWalletWithPrivateKey(allWallets: Wallets, privateKey: string, password: Password, walletName: string, networkName: string, networkType: NetworkType): WalletAccount {
         const account = Account.createFromPrivateKey(privateKey, networkType,1);
-        const wallet = WalletUtils.createAccountSimpleFromPrivateKey(walletName, password, privateKey, networkType);
+        const encV2 = encryptPrivateKeyV2(password.value, privateKey);
         let walletAccounts: WalletAccount[] = [];
-        let walletAccount = new WalletAccount('Primary', account.publicKey, wallet.publicAccount.address.plain(), "pass:bip32", wallet.encryptedPrivateKey.encryptedKey, wallet.encryptedPrivateKey.iv);
+        let walletAccount = new WalletAccount('Primary', account.publicKey, account.address.plain(), KEYSTORE_ALGO_V2, encV2.encrypted, encV2.iv);
         walletAccount.isBrain = true;
         walletAccount.default = true;
         walletAccounts.push(walletAccount);

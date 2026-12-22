@@ -293,7 +293,7 @@ export default {
     const err = ref("");
     const disabledPassword = ref(false);
     const disabledSelectAction = ref(false);
-    const passwdPattern = "^[^ ]{8,}$";
+    const passwdPattern = "^.{8,}$";
     const showPasswdError = ref(false);
 
     const cosignerBalanceInsufficient = ref(false);

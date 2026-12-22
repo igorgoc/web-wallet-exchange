@@ -370,6 +370,8 @@
         connectedAccount = accounts[0];
         walletLabel.textContent = shortAddr(connectedAccount);
         walletLabel.className = 'badge active';
+        // Hunt #19 I-1: Re-check live Vault state on reconnect so pauseBtn cleanly re-enables if ACTIVE
+        readPausedState();
       } else {
         connectedAccount = null;
         walletLabel.textContent = 'Not connected';

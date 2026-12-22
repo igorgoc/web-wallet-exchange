@@ -210,7 +210,7 @@ import { useI18n } from 'vue-i18n';
       return explorerBaseURL.value + hashExplorerURL.value + "/" + hash
     }
     const gotoHashExplorer = (hash)=>{
-      window.open(explorerBaseURL.value + hashExplorerURL.value + "/" + hash, "_blank");
+      window.open(explorerBaseURL.value + hashExplorerURL.value + "/" + hash, "_blank", "noopener,noreferrer");
     }
 
     const checkOtherAsset = (assets) => {

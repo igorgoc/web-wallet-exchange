@@ -58,6 +58,7 @@ export interface CanonicalBridgeNetworkPins {
   bscVaultAddress: string;
   bscFactoryAddress: string;
   bscUsdtAddress: string;
+  minQuorumThreshold: number;
 }
 
 const FORBIDDEN_MAINNET_MOSAICS = new Set([
@@ -100,6 +101,7 @@ export function getRawCanonicalBridgePins(netType: number): CanonicalBridgeNetwo
       bscVaultAddress: '0x1602f94cB0e3A989F2C6e3bAd99c2C85b21860f3',
       bscFactoryAddress: '0xE71D982122d597842aA8Bee924de26250DbA8132',
       bscUsdtAddress: '0x337610d27c682E347C9cD60BD4b3b107C9d34dDd',
+      minQuorumThreshold: 1,
     };
   }
   if (netType === 184) {
@@ -125,6 +127,7 @@ export function getRawCanonicalBridgePins(netType: number): CanonicalBridgeNetwo
       bscUsdtAddress: String(
         env.VITE_BSC_MAINNET_USDT_ADDRESS || '0x55d398326f99059fF775485246999027B3197955'
       ).trim(),
+      minQuorumThreshold: 2,
     };
   }
   throw new Error(`Security refusal: unsupported Sirius networkType (${netType}) for bridge pins`);
@@ -228,6 +231,16 @@ export function verifyBridgeInfoAgainstPins(info: any, netType: number): Canonic
   }
   if (!seenUsdt || !seenBnb) {
     throw new Error('Security refusal: /api/bridge/info payload is missing required USDT or BNB token metadata');
+  }
+  // Review M-2: Reject downgraded Mainnet quorum threshold in /api/bridge/info
+  const srvThreshold = info?.quorum?.threshold;
+  if (srvThreshold !== undefined && srvThreshold !== null) {
+    const parsedThreshold = Number(srvThreshold);
+    if (!Number.isInteger(parsedThreshold) || parsedThreshold < pins.minQuorumThreshold) {
+      throw new Error(
+        `Security refusal: server bridge quorum threshold (${srvThreshold}) is below pinned minimum (${pins.minQuorumThreshold})`
+      );
+    }
   }
   return pins;
 }
