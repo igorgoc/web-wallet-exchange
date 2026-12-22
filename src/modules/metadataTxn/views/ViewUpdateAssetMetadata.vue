@@ -559,7 +559,7 @@ export default {
       return 0;
     });
 
-    const passwdPattern = "^[^ ]{8,}$";
+    const passwdPattern = "^.{8,}$";
     const showPasswdError = ref(false);
     const showScopedKeyErr = computed(() => {
       if (scopedMetadataKeyType.value == 1) {

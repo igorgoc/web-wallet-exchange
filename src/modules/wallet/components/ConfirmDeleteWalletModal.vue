@@ -46,7 +46,7 @@ export default{
     const toast = useToast();
     const internalInstance = getCurrentInstance();
     const emitter = internalInstance.appContext.config.globalProperties.emitter;    
-    const passwdPattern = "^[^ ]{8,}$";
+    const passwdPattern = "^.{8,}$";
     const walletPassword = ref("");
     const err = ref("");
     const toggleModal = ref(false);

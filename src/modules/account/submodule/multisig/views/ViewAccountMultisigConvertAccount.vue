@@ -271,7 +271,7 @@ export default {
 
     const passwd = ref("");
     const showPasswdError = ref(false);
-    const passwdPattern = "^[^ ]{8,}$";
+    const passwdPattern = "^.{8,}$";
     const numApproveTransaction = ref(1);
     const numDeleteUser = ref(1);
     const maxNumApproveTransaction = ref(0);

@@ -118,7 +118,7 @@ export default {
     const disabledPassword = ref(false);
     const disabledSupply = ref(false);
     const disabledSelectIncreaseDecrease = ref(false);
-    const passwdPattern = "^[^ ]{8,}$";
+    const passwdPattern = "^.{8,}$";
     const showPasswdError = ref(false);
 
     const cosignerBalanceInsufficient = ref(false);

@@ -44,7 +44,7 @@ export default {
     const accountName = ref("");
     const walletPassword = ref("");
     const showPasswdError = ref(false);
-    const passwdPattern = "^[^ ]{8,}$";
+    const passwdPattern = "^.{8,}$";
     const router = useRouter();
     const disableCreate = computed(
       () => !(
@@ -66,12 +66,11 @@ export default {
         } else if (result == 0) {
           err.value = t('general.walletPasswordInvalid',{name : walletName});
         } else { 
-          // create account
-          let password = WalletUtils.createPassword(walletPassword.value);
+          // create account (encrypted with salted scrypt-v2 — Review C-1)
           const account = WalletUtils.generateNewAccount(AppState.networkType);
-          const wallet = WalletUtils.createAccountSimpleFromPrivateKey(accountName.value, password, account.privateKey, AppState.networkType);
+          const encV2 = WalletUtils.encryptPrivateKeyV2(walletPassword.value, account.privateKey);
           
-          let walletAccount = new WalletAccount(accountName.value, account.publicKey, account.address.plain(), "pass:bip32", wallet.encryptedPrivateKey.encryptedKey, wallet.encryptedPrivateKey.iv);
+          let walletAccount = new WalletAccount(accountName.value, account.publicKey, account.address.plain(), encV2.algo, encV2.encrypted, encV2.iv);
           walletState.currentLoggedInWallet.accounts.push(walletAccount);
           walletState.wallets.saveMyWalletOnlytoLocalStorage(walletState.currentLoggedInWallet);
           router.push({ name: "ViewAccountDetails", params: {address: account.address.address,accountCreated: true}});

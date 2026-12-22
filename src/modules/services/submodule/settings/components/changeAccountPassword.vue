@@ -112,7 +112,8 @@ const { t } = useI18n();
 const toggleModal = ref(false);
 const toggleChangePasswrd = ref(false);
 const showPasswdError = ref(false);
-const passwdPattern = "^[^ ]{8,}$";
+const loginPasswdPattern = "^.{8,}$";
+const newPasswdPattern = "^(?=.*\\S).{12,}$";
 const router = useRouter();
 const toast = useToast();
 let err = ref("");
@@ -120,11 +121,11 @@ let walletPasswd = ref("");
 let passwd = ref("");
 const confirmPasswd = ref("");
 
-const disableShow = computed(() => !walletPasswd.value.match(passwdPattern));
+const disableShow = computed(() => !walletPasswd.value.match(loginPasswdPattern));
 
 const disableCreate = computed(
   () =>
-    walletPasswd.value.match(passwdPattern) === null ||
+    walletPasswd.value.match(newPasswdPattern) === null ||
     confirmPasswd.value !== walletPasswd.value
 );
 
@@ -180,25 +181,13 @@ const changeWalletPasswd = () => {
       currentAccount.encrypted,
       currentAccount.iv
     );
-    let password = WalletUtils.createPassword(walletPasswd.value);
-    const wallet = WalletUtils.createAccountSimpleFromPrivateKey(
-      currentAccount.name,
-      password,
-      walletPrivateKey,
-      AppState.networkType
-    );
-    let walletAccount = new WalletAccount(
-      currentAccount.name,
-      currentAccount.publicKey,
-      wallet.publicAccount.address.plain(),
-      "pass:bip32",
-      wallet.encryptedPrivateKey.encryptedKey,
-      wallet.encryptedPrivateKey.iv
-    );
-    walletState.currentLoggedInWallet.accounts[i].encrypted =
-      walletAccount.encrypted;
-    walletState.currentLoggedInWallet.accounts[i].iv = walletAccount.iv;
+    const encV2 = WalletUtils.encryptPrivateKeyV2(walletPasswd.value, walletPrivateKey);
+    walletState.currentLoggedInWallet.accounts[i].algo = encV2.algo;
+    walletState.currentLoggedInWallet.accounts[i].encrypted = encV2.encrypted;
+    walletState.currentLoggedInWallet.accounts[i].iv = encV2.iv;
   }
+  passwd.value = "";
+  clearInput();
   walletState.wallets.saveMyWalletOnlytoLocalStorage(
     walletState.currentLoggedInWallet
   );

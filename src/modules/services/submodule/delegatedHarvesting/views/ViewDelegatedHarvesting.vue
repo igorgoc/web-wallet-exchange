@@ -670,9 +670,14 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed, onMounted, watch } from "vue";
+import { ref, computed, onMounted, onUnmounted, watch } from "vue";
 import { useRouter } from "vue-router";
 import { useToast } from "primevue/usetoast";
+import {
+  encryptPrivateKeyV2,
+  decryptPrivateKeyV2,
+  isKeystoreV2,
+} from "@/util/keystoreKdf";
 import { useI18n } from "vue-i18n";
 import TransactionLayout from "@/components/TransactionLayout.vue";
 import SelectInputAccount from "@/components/SelectInputAccount.vue";
@@ -734,12 +739,12 @@ const isValidForLinkedKey = (privHex: string): boolean => {
 };
 
 interface EncryptedRemoteKeyData {
-  algo: string; // "pass:bip32"
+  algo: string; // "pass:scrypt-v2" (or legacy "pass:bip32")
   encrypted: string;
   iv: string;
 }
 
-const currentSessionPassword = ref<string>("");
+// Review C-2 / M-3: Never cache wallet password in a reactive Vue ref!
 const unlockedPrivateKey = ref<string>("");
 const hasStoredEncryptedKey = ref<boolean>(false);
 
@@ -747,17 +752,18 @@ const hasStoredEncryptedKey = ref<boolean>(false);
 const togglePasswordModal = ref<boolean>(false);
 const walletPasswdInput = ref<string>("");
 const passwordErr = ref<string>("");
-const passwordModalAction = ref<"unlock" | "link" | "saveRestored" | "unlockAndSubmit" | "unlockAndBroadcastOnChain">("unlock");
+const passwordModalAction = ref<"unlock" | "link" | "saveRestored" | "unlockAndBroadcastOnChain">("unlock");
 const passwordModalTitle = ref<string>("");
 const passwordModalDesc = ref<string>("");
 const passwordModalActionText = ref<string>("");
 
 const getStoredRemoteKeyRecord = (
   keyIdentifier: string
-): { type: "encrypted"; data: EncryptedRemoteKeyData } | { type: "plain"; key: string } | null => {
+): { type: "encrypted"; data: EncryptedRemoteKeyData } | null => {
   if (!keyIdentifier) return null;
   try {
-    const raw = localStorage.getItem("sirius_remote_key_" + keyIdentifier);
+    const storageKey = "sirius_remote_key_" + keyIdentifier;
+    const raw = localStorage.getItem(storageKey);
     if (!raw) return null;
     try {
       const parsed = JSON.parse(raw);
@@ -765,8 +771,9 @@ const getStoredRemoteKeyRecord = (
         return { type: "encrypted", data: parsed };
       }
     } catch {
+      // Review C-2: Purge legacy plaintext 64-hex remote keys from localStorage instead of loading them
       if (/^[0-9a-fA-F]{64}$/.test(raw.trim())) {
-        return { type: "plain", key: raw.trim() };
+        localStorage.removeItem(storageKey);
       }
     }
   } catch {}
@@ -780,11 +787,11 @@ const saveEncryptedRemoteKey = (
 ) => {
   if (!keyIdentifier || !privateKeyHex || !passwordStr) return;
   try {
-    const enc = Crypto.encodePrivateKey(privateKeyHex, passwordStr);
+    const encV2 = encryptPrivateKeyV2(passwordStr, privateKeyHex);
     const payload: EncryptedRemoteKeyData = {
-      algo: "pass:bip32",
-      encrypted: enc.ciphertext,
-      iv: enc.iv,
+      algo: encV2.algo,
+      encrypted: encV2.encrypted,
+      iv: encV2.iv,
     };
     localStorage.setItem("sirius_remote_key_" + keyIdentifier, JSON.stringify(payload));
   } catch (err) {
@@ -794,6 +801,9 @@ const saveEncryptedRemoteKey = (
 
 const decryptStoredRecord = (record: EncryptedRemoteKeyData, passwordStr: string): string => {
   try {
+    if (isKeystoreV2(record.encrypted)) {
+      return decryptPrivateKeyV2(passwordStr, record.encrypted, record.iv);
+    }
     const common = { password: passwordStr, privateKey: "" };
     const wallet = { encrypted: record.encrypted, iv: record.iv };
     Crypto.passwordToPrivateKey(common, wallet, WalletAlgorithm.Pass_bip32);
@@ -803,7 +813,7 @@ const decryptStoredRecord = (record: EncryptedRemoteKeyData, passwordStr: string
   }
 };
 
-const openPasswordModal = (action: "unlock" | "link" | "saveRestored" | "unlockAndSubmit" | "unlockAndBroadcastOnChain") => {
+const openPasswordModal = (action: "unlock" | "link" | "saveRestored" | "unlockAndBroadcastOnChain") => {
   passwordModalAction.value = action;
   walletPasswdInput.value = "";
   passwordErr.value = "";
@@ -812,10 +822,6 @@ const openPasswordModal = (action: "unlock" | "link" | "saveRestored" | "unlockA
     passwordModalTitle.value = "Unlock Remote Harvesting Key";
     passwordModalDesc.value = "Enter your wallet password to decrypt your saved remote private key.";
     passwordModalActionText.value = "Unlock Key";
-  } else if (action === "unlockAndSubmit") {
-    passwordModalTitle.value = "Unlock Remote Key for Delegation";
-    passwordModalDesc.value = "Enter your wallet password to decrypt your remote key and activate on the node.";
-    passwordModalActionText.value = "Unlock & Delegate";
   } else if (action === "unlockAndBroadcastOnChain") {
     passwordModalTitle.value = "Broadcast On-Chain Delegation";
     passwordModalDesc.value = "Enter your wallet password to encrypt your remote key for the validator node.";
@@ -928,28 +934,32 @@ const executeOnChainDelegation = async (password: string, remoteKey: string) => 
 };
 
 const onConfirmPasswordModal = async () => {
-  if (!walletPasswdInput.value || walletPasswdInput.value.length < 8) {
+  const pwd = walletPasswdInput.value;
+  if (!pwd || pwd.length < 8) {
     passwordErr.value = "Password must be at least 8 characters.";
     return;
   }
 
   const walletName = walletState.currentLoggedInWallet?.name || "";
   const netName = networkState.chainNetworkName;
-  if (!WalletUtils.verifyWalletPassword(walletName, netName, walletPasswdInput.value)) {
+  if (!WalletUtils.verifyWalletPassword(walletName, netName, pwd)) {
     passwordErr.value = t("general.walletPasswordInvalid", { name: walletName });
     return;
   }
 
-  currentSessionPassword.value = walletPasswdInput.value;
-
-  if (passwordModalAction.value === "unlock" || passwordModalAction.value === "unlockAndSubmit") {
+  if (passwordModalAction.value === "unlock") {
     const record =
       getStoredRemoteKeyRecord(selectedAddress.value) ||
       getStoredRemoteKeyRecord(linkedRemotePubKey.value);
 
     if (record && record.type === "encrypted") {
-      const dec = decryptStoredRecord(record.data, walletPasswdInput.value);
+      const dec = decryptStoredRecord(record.data, pwd);
       if (dec && isValidForLinkedKey(dec)) {
+        // Transparently upgrade legacy pass:bip32 remote key storage to salted scrypt-v2
+        if (!isKeystoreV2(record.data.encrypted)) {
+          if (selectedAddress.value) saveEncryptedRemoteKey(selectedAddress.value, dec, pwd);
+          if (linkedRemotePubKey.value) saveEncryptedRemoteKey(linkedRemotePubKey.value, dec, pwd);
+        }
         unlockedPrivateKey.value = dec;
         remotePrivateKeyInput.value = dec;
         restoredPrivateKeyInput.value = dec;
@@ -961,10 +971,6 @@ const onConfirmPasswordModal = async () => {
           group: "br-custom",
           life: 3000,
         });
-
-        if (passwordModalAction.value === "unlockAndSubmit") {
-          await submitKeyToNode();
-        }
       } else {
         passwordErr.value = "Decrypted key does not match the on-chain linked account.";
       }
@@ -976,7 +982,7 @@ const onConfirmPasswordModal = async () => {
       saveEncryptedRemoteKey(
         selectedAddress.value,
         ephemeralAccount.value.privateKey,
-        walletPasswdInput.value
+        pwd
       );
       unlockedPrivateKey.value = ephemeralAccount.value.privateKey;
       closePasswordModal();
@@ -986,10 +992,10 @@ const onConfirmPasswordModal = async () => {
     const k = restoredPrivateKeyInput.value.trim();
     if (k && isValidForLinkedKey(k)) {
       if (selectedAddress.value) {
-        saveEncryptedRemoteKey(selectedAddress.value, k, walletPasswdInput.value);
+        saveEncryptedRemoteKey(selectedAddress.value, k, pwd);
       }
       if (linkedRemotePubKey.value) {
-        saveEncryptedRemoteKey(linkedRemotePubKey.value, k, walletPasswdInput.value);
+        saveEncryptedRemoteKey(linkedRemotePubKey.value, k, pwd);
       }
       unlockedPrivateKey.value = k;
       remotePrivateKeyInput.value = k;
@@ -1010,8 +1016,12 @@ const onConfirmPasswordModal = async () => {
         getStoredRemoteKeyRecord(selectedAddress.value) ||
         getStoredRemoteKeyRecord(linkedRemotePubKey.value);
       if (record && record.type === "encrypted") {
-        const dec = decryptStoredRecord(record.data, walletPasswdInput.value);
+        const dec = decryptStoredRecord(record.data, pwd);
         if (dec && isValidForLinkedKey(dec)) {
+          if (!isKeystoreV2(record.data.encrypted)) {
+            if (selectedAddress.value) saveEncryptedRemoteKey(selectedAddress.value, dec, pwd);
+            if (linkedRemotePubKey.value) saveEncryptedRemoteKey(linkedRemotePubKey.value, dec, pwd);
+          }
           unlockedPrivateKey.value = dec;
           remotePrivateKeyInput.value = dec;
           restoredPrivateKeyInput.value = dec;
@@ -1026,7 +1036,7 @@ const onConfirmPasswordModal = async () => {
     }
 
     try {
-      await executeOnChainDelegation(walletPasswdInput.value, keyToUse);
+      await executeOnChainDelegation(pwd, keyToUse);
       closePasswordModal();
     } catch (err: any) {
       passwordErr.value = `Failed to create encrypted delegation transaction: ${err.message}`;
@@ -1049,22 +1059,7 @@ watch(restoredPrivateKeyInput, (newVal) => {
   if (k && isValidForLinkedKey(k)) {
     remotePrivateKeyInput.value = k;
     unlockedPrivateKey.value = k;
-    if (currentSessionPassword.value && selectedAddress.value) {
-      saveEncryptedRemoteKey(selectedAddress.value, k, currentSessionPassword.value);
-      if (linkedRemotePubKey.value) {
-        saveEncryptedRemoteKey(linkedRemotePubKey.value, k, currentSessionPassword.value);
-      }
-      hasStoredEncryptedKey.value = true;
-      toast.add({
-        severity: "success",
-        summary: "Key Encrypted & Saved",
-        detail: "Remote private key verified and encrypted in local storage!",
-        group: "br-custom",
-        life: 3000,
-      });
-    } else {
-      openPasswordModal("saveRestored");
-    }
+    openPasswordModal("saveRestored");
   }
 });
 
@@ -1406,18 +1401,7 @@ const isKeyMatchingLinked = computed(() => {
   return derivedRemotePubKey.value.toUpperCase() === linkedRemotePubKey.value.toUpperCase();
 });
 
-watch(remotePrivateKeyInput, (newVal) => {
-  const k = newVal.trim();
-  if (isLinked.value && isValidForLinkedKey(k) && currentSessionPassword.value) {
-    if (selectedAddress.value) {
-      saveEncryptedRemoteKey(selectedAddress.value, k, currentSessionPassword.value);
-    }
-    if (linkedRemotePubKey.value) {
-      saveEncryptedRemoteKey(linkedRemotePubKey.value, k, currentSessionPassword.value);
-    }
-    hasStoredEncryptedKey.value = true;
-  }
-});
+// Review M-3: Do not auto-save remotePrivateKeyInput using a cached session password; user encrypts explicitly via modal.
 
 const hasMinimumBalance = computed(() => {
   return accountBalance.value >= 100000;
@@ -1505,34 +1489,10 @@ const refreshAccountDetails = async () => {
           if (unlockedPrivateKey.value && isValidForLinkedKey(unlockedPrivateKey.value)) {
             remotePrivateKeyInput.value = unlockedPrivateKey.value;
             restoredPrivateKeyInput.value = unlockedPrivateKey.value;
-          } else if (currentSessionPassword.value) {
-            const dec = decryptStoredRecord(record.data, currentSessionPassword.value);
-            if (dec && isValidForLinkedKey(dec)) {
-              unlockedPrivateKey.value = dec;
-              remotePrivateKeyInput.value = dec;
-              restoredPrivateKeyInput.value = dec;
-            } else {
-              unlockedPrivateKey.value = "";
-              remotePrivateKeyInput.value = "";
-              restoredPrivateKeyInput.value = "";
-            }
           } else {
             unlockedPrivateKey.value = "";
             remotePrivateKeyInput.value = "";
             restoredPrivateKeyInput.value = "";
-          }
-        } else if (record.type === "plain") {
-          if (isValidForLinkedKey(record.key)) {
-            unlockedPrivateKey.value = record.key;
-            remotePrivateKeyInput.value = record.key;
-            restoredPrivateKeyInput.value = record.key;
-            if (currentSessionPassword.value) {
-              saveEncryptedRemoteKey(selectedAddress.value, record.key, currentSessionPassword.value);
-              if (linkedRemotePubKey.value) {
-                saveEncryptedRemoteKey(linkedRemotePubKey.value, record.key, currentSessionPassword.value);
-              }
-              hasStoredEncryptedKey.value = true;
-            }
           }
         }
       } else {
@@ -1668,22 +1628,10 @@ const refreshAccountDetails = async () => {
   }
 };
 
-// Broadcast AccountLink
+// Broadcast AccountLink (always prompt via password modal; never cache wallet password in reactive state)
 const broadcastLink = () => {
   if (!ephemeralAccount.value || !selectedAddress.value) return;
-
-  if (currentSessionPassword.value) {
-    saveEncryptedRemoteKey(
-      selectedAddress.value,
-      ephemeralAccount.value.privateKey,
-      currentSessionPassword.value
-    );
-    unlockedPrivateKey.value = ephemeralAccount.value.privateKey;
-    hasStoredEncryptedKey.value = true;
-    executeBroadcastLink();
-  } else {
-    openPasswordModal("link");
-  }
+  openPasswordModal("link");
 };
 
 const executeBroadcastLink = () => {
@@ -1733,38 +1681,8 @@ const broadcastAddHarvester = () => {
   router.push({ name: "ViewConfirmTransaction" });
 };
 
-// Submit key to node
+// Submit encrypted on-chain delegation (Review C-2: plaintext HTTP remotePrivateKey POST is permanently disabled)
 const submitKeyToNode = async () => {
-  // If stored key is encrypted and not yet unlocked, check if we already have session password
-  if (hasStoredEncryptedKey.value && (!activeOrSavedPrivateKey.value || !unlockedPrivateKey.value)) {
-    if (currentSessionPassword.value) {
-      const record =
-        getStoredRemoteKeyRecord(selectedAddress.value) ||
-        getStoredRemoteKeyRecord(linkedRemotePubKey.value);
-      if (record && record.type === "encrypted") {
-        const dec = decryptStoredRecord(record.data, currentSessionPassword.value);
-        if (dec && isValidForLinkedKey(dec)) {
-          unlockedPrivateKey.value = dec;
-          remotePrivateKeyInput.value = dec;
-          restoredPrivateKeyInput.value = dec;
-        }
-      }
-    }
-  }
-
-  // If still not unlocked, prompt user with password modal
-  if (hasStoredEncryptedKey.value && (!activeOrSavedPrivateKey.value || !unlockedPrivateKey.value)) {
-    if (isOnChainMode.value) {
-      openPasswordModal("unlockAndBroadcastOnChain");
-    } else {
-      openPasswordModal("unlockAndSubmit");
-    }
-    return;
-  }
-
-  const keyToUse = activeOrSavedPrivateKey.value || remotePrivateKeyInput.value.trim();
-  if (!keyToUse || !isValidForLinkedKey(keyToUse)) return;
-
   if (!hasMinimumBalance.value) {
     nodeSuccess.value = false;
     nodeMessage.value = `Cannot activate: Account balance (${formatNumber(accountBalance.value)} ${nativeTokenName.value}) is below the required 100,000 ${nativeTokenName.value}.`;
@@ -1777,86 +1695,36 @@ const submitKeyToNode = async () => {
     return;
   }
 
-  if (!isKeyMatchingLinked.value && !isValidForLinkedKey(keyToUse)) {
-    nodeSuccess.value = false;
-    nodeMessage.value = "Cannot activate: The entered private key does not match the on-chain linked public key.";
-    return;
-  }
-
   if (!isHarvesterRegistered.value) {
     nodeSuccess.value = false;
     nodeMessage.value = "Cannot activate: Account is not registered in the Harvester Committee on-chain. Please complete Step 3 (Register Harvester) first.";
     return;
   }
 
-  if (isOnChainMode.value) {
-    const targetKey = targetNodePublicKey.value;
-    if (!targetKey || targetKey.length !== 64) {
-      nodeSuccess.value = false;
-      nodeMessage.value = "Target validator node public key is missing or invalid. Please select an eligible validator.";
-      return;
-    }
+  // Review C-2: Never POST remotePrivateKey in plaintext JSON to any HTTP node endpoint.
+  // Require on-chain Catapult EncryptedMessage delegation encrypted to the validator's public key.
+  const targetKey = targetNodePublicKey.value;
+  if (!isOnChainMode.value || !targetKey || targetKey.length !== 64) {
+    nodeSuccess.value = false;
+    nodeMessage.value =
+      "Security refusal: Direct plaintext HTTP remote-key submission is disabled. Select an eligible validator with a valid 64-hex public key for encrypted on-chain delegation.";
+    return;
+  }
 
-    // Fast-path: if session password is known (e.g. key was already unlocked), prepare tx directly without prompt!
-    if (currentSessionPassword.value) {
-      try {
-        isSubmitting.value = true;
-        await executeOnChainDelegation(currentSessionPassword.value, keyToUse);
-        return;
-      } catch (err: any) {
-        console.warn("[DelegatedHarvesting] Session password auto-delegation failed, requesting password modal:", err);
-        isSubmitting.value = false;
-        openPasswordModal("unlockAndBroadcastOnChain");
-        return;
-      }
-    }
-
+  // If stored key is encrypted and not yet unlocked, prompt user once via modal to decrypt & sign on-chain
+  if (hasStoredEncryptedKey.value && (!activeOrSavedPrivateKey.value || !unlockedPrivateKey.value)) {
     openPasswordModal("unlockAndBroadcastOnChain");
     return;
   }
 
-  if (!isEndpointAllowedByCsp(targetNodeUrl.value)) {
+  const keyToUse = activeOrSavedPrivateKey.value || remotePrivateKeyInput.value.trim();
+  if (!keyToUse || !isValidForLinkedKey(keyToUse)) {
     nodeSuccess.value = false;
-    nodeMessage.value = CUSTOM_VALIDATOR_UNAVAILABLE_MSG;
+    nodeMessage.value = "Cannot activate: The entered private key does not match the on-chain linked public key.";
     return;
   }
 
-  isSubmitting.value = true;
-  nodeMessage.value = "";
-
-  try {
-    const res = await fetch(`${targetNodeUrl.value}/api/harvesting/delegated/add`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        remotePrivateKey: keyToUse,
-        ownerAddress: selectedAddress.value,
-        label: "Sirius-Web-Wallet-Delegator",
-      }),
-    });
-
-    const data = await res.json();
-    if (res.ok && data.status === "success") {
-      nodeSuccess.value = true;
-      nodeMessage.value = `Successfully hot-loaded into node! Harvester Public Key: ${data.harvesterPublicKey}`;
-      isKeyHotloadedOnNode.value = true;
-      toast.add({
-        severity: "success",
-        summary: "Node Connected",
-        detail: "Delegated harvester key activated on validator node!",
-        life: 5000,
-      });
-      refreshValidators();
-    } else {
-      nodeSuccess.value = false;
-      nodeMessage.value = data.error || "Validator node returned an error.";
-    }
-  } catch (err: any) {
-    nodeSuccess.value = false;
-    nodeMessage.value = `Failed to connect to ${targetNodeUrl.value}. Ensure the node is online and accessible. (${err.message})`;
-  } finally {
-    isSubmitting.value = false;
-  }
+  openPasswordModal("unlockAndBroadcastOnChain");
 };
 
 onMounted(async () => {
@@ -1870,5 +1738,13 @@ onMounted(async () => {
     generateEphemeralAccount();
   }
   refreshValidators();
+});
+
+onUnmounted(() => {
+  // Wipe any decrypted private keys / modal password from component refs on navigation leave
+  unlockedPrivateKey.value = "";
+  remotePrivateKeyInput.value = "";
+  restoredPrivateKeyInput.value = "";
+  walletPasswdInput.value = "";
 });
 </script>

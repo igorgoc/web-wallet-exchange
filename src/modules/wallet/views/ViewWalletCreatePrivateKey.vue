@@ -239,7 +239,7 @@ import * as zod from "zod";
 const { t } = useI18n();
 const toast = useToast();
 const privKeyPattern = "^(0x|0X)?[a-fA-F0-9]{64}$";
-const passwdPattern = "^[^ ]{8,}$";
+const passwdPattern = "^(?=.*\\S).{12,}$";
 
 const validationSchema = toTypedSchema(
   zod

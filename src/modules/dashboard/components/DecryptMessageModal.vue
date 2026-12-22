@@ -70,7 +70,7 @@ const fetchPublicKey = ()=>{
     recipientPublicKey.value = accInfo.publicKey
   })
 }
-const passwdPattern = "^[^ ]{8,}$";
+const passwdPattern = "^.{8,}$";
 const disableDecrypt = computed(()=>!(walletPassword.value.match(passwdPattern)))
 const showPasswdError = ref(false)
 

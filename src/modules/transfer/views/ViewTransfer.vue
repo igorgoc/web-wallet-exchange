@@ -223,7 +223,7 @@ const addressPatternShort = "^[0-9A-Za-z]{40}$";
 
 const addressPatternLong = "^[0-9A-Za-z-]{46}$";
 
-const passwdPattern = "^[^ ]{8,}$";
+const passwdPattern = "^.{8,}$";
 
 const internalInstance = getCurrentInstance();
 

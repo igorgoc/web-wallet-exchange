@@ -40,7 +40,7 @@ export default {
       let walletPasswd = ref('')
       let err = ref('')
       let privateKey = ref('')
-      const passwdPattern = "^[^ ]{8,}$";
+      const passwdPattern = "^.{8,}$";
       const disableShow = computed(() => !(walletPasswd.value.match(passwdPattern)));
       const acc = ref(p.account)
       const internalInstance = getCurrentInstance();

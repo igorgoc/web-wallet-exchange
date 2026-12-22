@@ -63,7 +63,7 @@ export default defineComponent({
   setup(p){
     const showModal = ref(false);
     const {t} = useI18n();
-    const passwdPattern = "^[^ ]{8,}$";
+    const passwdPattern = "^.{8,}$";
     const walletPassword = ref("");
     const err = ref("");
     const disableDelete = computed(() => !(walletPassword.value.match(passwdPattern)));

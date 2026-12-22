@@ -224,7 +224,7 @@ import { useField, useForm } from "vee-validate";
 import { toTypedSchema } from "@vee-validate/zod";
 import * as zod from "zod";
 
-const passwdPattern = "^[^ ]{8,}$";
+const passwdPattern = "^(?=.*\\S).{12,}$";
 
 const { t } = useI18n();
 

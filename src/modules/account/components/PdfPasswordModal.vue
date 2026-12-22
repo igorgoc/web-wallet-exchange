@@ -33,7 +33,7 @@ export default {
       let toggleModal = ref(false)
       let walletPasswd = ref('')
       let err = ref('')
-      const passwdPattern = "^[^ ]{8,}$";
+      const passwdPattern = "^.{8,}$";
       const disableDownload = computed(() => !(walletPasswd.value.match(passwdPattern)));
       const internalInstance = getCurrentInstance();
       const emitter = internalInstance.appContext.config.globalProperties.emitter;
