@@ -121,5 +121,39 @@ export function verifyPresetChainProfile(
   } catch (_) {
     return { valid: false, error: `Security refusal: "${profileName}" chainExplorer.url is malformed` };
   }
+  // rc-10 (Hunt #20 F-3): Pin all chainExplorer route fragments so a tampered route like "@evil.example/"
+  // cannot rewrite `https://explorer.xpxsirius.io` into userinfo and redirect window.open() off-host!
+  const routeKeys = [
+    'blockRoute',
+    'publicKeyRoute',
+    'addressRoute',
+    'hashRoute',
+    'namespaceInfoRoute',
+    'assetInfoRoute',
+    'payloadInfoRoute',
+  ];
+  const SAFE_EXPLORER_ROUTE_RE = /^#?\/[A-Za-z0-9_./-]*$/;
+  for (const rk of routeKeys) {
+    const rawRoute = profileData.chainExplorer?.[rk];
+    if (rawRoute !== undefined && rawRoute !== null && rawRoute !== '') {
+      const rStr = String(rawRoute);
+      if (!SAFE_EXPLORER_ROUTE_RE.test(rStr) || rStr.includes('//') || rStr.includes('..')) {
+        return {
+          valid: false,
+          error: `Security refusal: "${profileName}" chainExplorer.${rk} "${rStr}" contains unsafe route characters`,
+        };
+      }
+    }
+  }
+  // Pin native currency invariants (prevents currency spoofing in cached/remote profile)
+  const currency = profileData.network?.currency;
+  if (currency) {
+    if (String(currency.name || '') !== 'XPX' || Number(currency.divisibility) !== 6) {
+      return {
+        valid: false,
+        error: `Security refusal: "${profileName}" network.currency does not match pinned XPX/6`,
+      };
+    }
+  }
   return { valid: true, error: null };
 }

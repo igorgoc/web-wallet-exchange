@@ -179,7 +179,10 @@ const chainProfileIntegration = async () => {
       chainProfileStore.secured = Boolean(chainProfileData['secured']);
       chainProfileStore.saveToLocalStorage();
 
-      if (chainProfileStore.getVersion() !== chainProfileData['version']) {
+      // rc-10 (Review Low residual): Always re-validate cached localStorage chainProfileStore even when
+      // version strings match so a tampered or pre-rc-9 cached profile cannot bypass integrity pinning!
+      const cachedIntegrity = verifyPresetChainProfile(chainProfileName, chainProfileStore);
+      if (chainProfileStore.getVersion() !== chainProfileData['version'] || !cachedIntegrity.valid) {
 
         chainProfileStore.version = chainProfileData['version'];
         chainProfileStore.apiNodes = chainProfileData['apiNodes'];
