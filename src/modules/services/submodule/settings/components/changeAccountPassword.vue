@@ -107,13 +107,22 @@ import Button from "primevue/button";
 import Dialog from "primevue/dialog";
 import { WalletStateUtils } from "@/state/utils/walletStateUtils";
 import { AppStateUtils } from "@/state/utils/appStateUtils";
+import { ChainUtils } from "@/util/chainUtils";
+import {
+  LOGIN_PASSWORD_PATTERN,
+  NEW_WALLET_PASSWORD_PATTERN,
+  isKeystoreV2,
+  decryptPrivateKeyV2,
+  encryptPrivateKeyV2,
+} from "@/util/keystoreKdf";
+import { Crypto, WalletAlgorithm } from "tsjs-xpx-chain-sdk";
 
 const { t } = useI18n();
 const toggleModal = ref(false);
 const toggleChangePasswrd = ref(false);
 const showPasswdError = ref(false);
-const loginPasswdPattern = "^.{8,}$";
-const newPasswdPattern = "^(?=.*\\S).{12,}$";
+const loginPasswdPattern = LOGIN_PASSWORD_PATTERN;
+const newPasswdPattern = NEW_WALLET_PASSWORD_PATTERN;
 const router = useRouter();
 const toast = useToast();
 let err = ref("");
@@ -173,24 +182,93 @@ const showSuccess = () => {
 };
 
 const changeWalletPasswd = () => {
-  for (let i = 0; i < walletState.currentLoggedInWallet.accounts.length; i++) {
-    let currentAccount = walletState.currentLoggedInWallet.accounts[i];
-    const passwordInstance = WalletUtils.createPassword(passwd.value);
-    const walletPrivateKey = WalletUtils.decryptPrivateKey(
-      passwordInstance,
-      currentAccount.encrypted,
-      currentAccount.iv
-    );
-    const encV2 = WalletUtils.encryptPrivateKeyV2(walletPasswd.value, walletPrivateKey);
-    walletState.currentLoggedInWallet.accounts[i].algo = encV2.algo;
-    walletState.currentLoggedInWallet.accounts[i].encrypted = encV2.encrypted;
-    walletState.currentLoggedInWallet.accounts[i].iv = encV2.iv;
+  const wallet = walletState.currentLoggedInWallet;
+  const oldPasswordStr = passwd.value;
+  const newPasswordStr = walletPasswd.value;
+
+  // rc-10 (Hunt #20 F-1): Stage ALL account re-encryptions in memory BEFORE mutating any account so a failure
+  // on account i can NEVER leave a mixed-password wallet in memory or localStorage!
+  const stagedAccounts: Array<{ algo: string; encrypted: string; iv: string }> = [];
+  try {
+    const passwordInstance = WalletUtils.createPassword(oldPasswordStr);
+    for (let i = 0; i < wallet.accounts.length; i++) {
+      const currentAccount = wallet.accounts[i];
+      const walletPrivateKey = WalletUtils.decryptPrivateKey(
+        passwordInstance,
+        currentAccount.encrypted,
+        currentAccount.iv
+      );
+      if (!walletPrivateKey || !ChainUtils.isPrivateKeyValid(walletPrivateKey)) {
+        throw new Error(`Failed to decrypt account #${i + 1} (${currentAccount.name || currentAccount.address})`);
+      }
+      const encV2 = WalletUtils.encryptPrivateKeyV2(newPasswordStr, walletPrivateKey);
+      stagedAccounts.push({ algo: encV2.algo, encrypted: encV2.encrypted, iv: encV2.iv });
+    }
+  } catch (e: any) {
+    err.value = e?.message || "Failed to re-encrypt wallet accounts; password was NOT changed.";
+    toast.add({
+      severity: "error",
+      summary: "Password Change Aborted",
+      detail: err.value,
+      group: "br",
+      life: 5000,
+    });
+    return;
   }
+
+  // rc-10 (Hunt #20 F-2): Stage re-encryption of any encrypted delegated-harvesting remote keys
+  // (`sirius_remote_key_*`) encrypted under the old wallet password so they are never orphaned!
+  const stagedRemoteKeys: Array<{ storageKey: string; payloadJson: string }> = [];
+  try {
+    for (let k = 0; k < localStorage.length; k++) {
+      const storageKey = localStorage.key(k);
+      if (!storageKey || !storageKey.startsWith("sirius_remote_key_")) continue;
+      const raw = localStorage.getItem(storageKey);
+      if (!raw) continue;
+      let parsed: any = null;
+      try {
+        parsed = JSON.parse(raw);
+      } catch {
+        continue;
+      }
+      if (!parsed || typeof parsed.encrypted !== "string" || typeof parsed.iv !== "string") continue;
+      let remotePriv = "";
+      try {
+        if (isKeystoreV2(parsed.encrypted)) {
+          remotePriv = decryptPrivateKeyV2(oldPasswordStr, parsed.encrypted, parsed.iv);
+        } else {
+          const common = { password: oldPasswordStr, privateKey: "" };
+          Crypto.passwordToPrivateKey(common, { encrypted: parsed.encrypted, iv: parsed.iv }, WalletAlgorithm.Pass_bip32);
+          remotePriv = common.privateKey || "";
+        }
+      } catch {
+        remotePriv = "";
+      }
+      if (remotePriv && /^[0-9a-fA-F]{64}$/.test(remotePriv)) {
+        const reEnc = encryptPrivateKeyV2(newPasswordStr, remotePriv);
+        stagedRemoteKeys.push({
+          storageKey,
+          payloadJson: JSON.stringify({ algo: reEnc.algo, encrypted: reEnc.encrypted, iv: reEnc.iv }),
+        });
+      }
+    }
+  } catch (_) {}
+
+  // Commit all staged updates atomically now that every account decrypted & re-encrypted cleanly
+  for (let i = 0; i < stagedAccounts.length; i++) {
+    wallet.accounts[i].algo = stagedAccounts[i].algo;
+    wallet.accounts[i].encrypted = stagedAccounts[i].encrypted;
+    wallet.accounts[i].iv = stagedAccounts[i].iv;
+  }
+  walletState.wallets.saveMyWalletOnlytoLocalStorage(wallet);
+  for (const rk of stagedRemoteKeys) {
+    try {
+      localStorage.setItem(rk.storageKey, rk.payloadJson);
+    } catch (_) {}
+  }
+
   passwd.value = "";
   clearInput();
-  walletState.wallets.saveMyWalletOnlytoLocalStorage(
-    walletState.currentLoggedInWallet
-  );
   showSuccess();
   logout();
 };

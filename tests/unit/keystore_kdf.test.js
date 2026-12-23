@@ -92,4 +92,45 @@ test('Review C-2 & M-3: ViewDelegatedHarvesting blocks plaintext HTTP remotePriv
   assert.strictEqual(harvSrc.includes('currentSessionPassword'), false, 'currentSessionPassword reactive Vue ref must be removed');
   assert.ok(harvSrc.includes('encryptPrivateKeyV2'), 'Remote harvesting keys stored locally must use salted scrypt-v2');
   assert.ok(harvSrc.includes('localStorage.removeItem(storageKey)'), 'Legacy plaintext 64-hex remote keys must be purged instead of loaded');
+  assert.ok(harvSrc.includes('autocomplete="off"'), 'Remote private key input must disable browser autocomplete');
+});
+
+test('rc-10 (Hunt #20 F-1/F-2/F-3/F-4): atomic password change, remote key re-encryption, explorer route pinning & Mainnet swap profile', () => {
+  const chgSrc = fs.readFileSync(
+    path.join(ROOT, 'src/modules/services/submodule/settings/components/changeAccountPassword.vue'),
+    'utf8'
+  );
+  assert.ok(chgSrc.includes('stagedAccounts'), 'Password change must stage all accounts before mutating wallet state (F-1)');
+  assert.ok(chgSrc.includes('sirius_remote_key_'), 'Password change must re-encrypt stored delegated harvesting keys (F-2)');
+  assert.ok(chgSrc.includes('NEW_WALLET_PASSWORD_PATTERN'), 'Password change must reuse canonical password pattern constants (F-6)');
+
+  const mainSrc = fs.readFileSync(path.join(ROOT, 'src/main.ts'), 'utf8');
+  assert.ok(mainSrc.includes('cachedIntegrity'), 'main.ts must re-validate cached localStorage chainProfileStore on boot');
+
+  const swapJson = JSON.parse(fs.readFileSync(path.join(ROOT, 'public/chainSwapProfile.json'), 'utf8'));
+  assert.strictEqual(swapJson['Sirius Mainnet'].swapData.BSCChainId, 56, 'Sirius Mainnet swap profile must use BSC Mainnet chainId 56 (F-4)');
+  assert.strictEqual(swapJson['Sirius Mainnet'].swapData.BSCScanUrl, 'https://bscscan.com/tx/');
+
+  const cpiSrc = fs.readFileSync(path.join(ROOT, 'src/util/chainProfileIntegrity.ts'), 'utf8');
+  const transpiledCpi = ts.transpileModule(cpiSrc, {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020, esModuleInterop: true },
+  }).outputText;
+  const cpiExports = {};
+  const cpiMod = { exports: cpiExports };
+  new Function('exports', 'module', transpiledCpi)(cpiExports, cpiMod);
+  const mod = cpiMod.exports;
+  const profiles = JSON.parse(fs.readFileSync(path.join(ROOT, 'public/chainProfile.json'), 'utf8'));
+  const okRes = mod.verifyPresetChainProfile('Sirius Mainnet', profiles['Sirius Mainnet']);
+  assert.strictEqual(okRes.valid, true, `Canonical Sirius Mainnet profile must pass: ${okRes.error}`);
+
+  // F-3 PoC: tampered hashRoute with "@evil.example/" MUST be rejected!
+  const evilProfile = JSON.parse(JSON.stringify(profiles['Sirius Mainnet']));
+  evilProfile.chainExplorer.hashRoute = '@evil.example/';
+  const badRes = mod.verifyPresetChainProfile('Sirius Mainnet', evilProfile);
+  assert.strictEqual(badRes.valid, false, 'Tampered explorer hashRoute with @evil.example/ must be rejected (F-3)');
+  assert.match(badRes.error, /unsafe route characters/);
+
+  const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
+  assert.strictEqual(pkg.dependencies['vite-plugin-node-polyfills'], undefined, 'vite-plugin-node-polyfills must not be in runtime dependencies');
+  assert.ok(pkg.devDependencies['vite-plugin-node-polyfills'], 'vite-plugin-node-polyfills must be in devDependencies');
 });

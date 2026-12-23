@@ -565,24 +565,30 @@ export class WalletUtils {
                 return false;
             }
 
-            // Review C-1: Transparently upgrade any legacy unsalted SHA3-256 accounts in this wallet to salted scrypt-v2 on unlock
-            let upgradedAny = false;
+            // Review C-1 + rc-10 (Hunt #20 F-1): Transparently upgrade legacy accounts atomically with per-account try/catch
+            const pendingUpgrades: Array<{ acc: any; algo: string; encrypted: string; iv: string }> = [];
             for (const acc of wallet.accounts) {
                 if (acc && acc.encrypted && !isKeystoreV2(acc.encrypted)) {
-                    const accPriv = WalletUtils.decryptPrivateKey(new Password(password), acc.encrypted, acc.iv);
-                    if (accPriv && ChainUtils.isPrivateKeyValid(accPriv)) {
-                        const accAddr = Account.createFromPrivateKey(accPriv, AppState.networkType, 1).address.plain();
-                        if (accAddr === acc.address) {
-                            const v2 = encryptPrivateKeyV2(password, accPriv);
-                            acc.algo = v2.algo;
-                            acc.encrypted = v2.encrypted;
-                            acc.iv = v2.iv;
-                            upgradedAny = true;
+                    try {
+                        const accPriv = WalletUtils.decryptPrivateKey(new Password(password), acc.encrypted, acc.iv);
+                        if (accPriv && ChainUtils.isPrivateKeyValid(accPriv)) {
+                            const accAddr = Account.createFromPrivateKey(accPriv, AppState.networkType, 1).address.plain();
+                            if (accAddr === acc.address) {
+                                const v2 = encryptPrivateKeyV2(password, accPriv);
+                                pendingUpgrades.push({ acc, algo: v2.algo, encrypted: v2.encrypted, iv: v2.iv });
+                            }
                         }
+                    } catch (_) {
+                        // Skip malformed legacy entry rather than throwing out of boolean password check
                     }
                 }
             }
-            if (upgradedAny) {
+            if (pendingUpgrades.length > 0) {
+                for (const u of pendingUpgrades) {
+                    u.acc.algo = u.algo;
+                    u.acc.encrypted = u.encrypted;
+                    u.acc.iv = u.iv;
+                }
                 try {
                     walletState.wallets.savetoLocalStorage();
                 } catch (_) {}
@@ -761,8 +767,12 @@ export class WalletUtils {
             iv,
         };
 
-        Crypto.passwordToPrivateKey(common, wallet, WalletAlgorithm.Pass_bip32);
-        return common.privateKey;
+        try {
+            Crypto.passwordToPrivateKey(common, wallet, WalletAlgorithm.Pass_bip32);
+            return common.privateKey || '';
+        } catch (_) {
+            return '';
+        }
     }
 
     static encryptPrivateKeyV2(password: string, privateKeyHex: string) {
