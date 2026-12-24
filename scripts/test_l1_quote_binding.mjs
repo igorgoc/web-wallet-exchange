@@ -857,7 +857,132 @@ try {
   assert.ok(bridgeModalSrc.includes('sanitizeExplorerUrl'), 'rc-7: BscBridgeModal must sanitize explorer URLs');
   assert.ok(headersSrc.includes('\n/guardian-pause\n') && headersSrc.includes('/guardian-pause.js') && headersSrc.includes('Cache-Control: no-store'), 'rc-8: _headers must disable caching on canonical /guardian-pause and guardian-pause assets');
 
-  console.log('✅ Hunt #6..#17 + rc-8 zero-trust frontend tests passed!');
+  // (m) Mainnet TRANSFER_UI_FEE fail-closed pinning (never fall back to Testnet-derived XB3QOF...V4JZ or fail open!)
+  assert.ok(
+    !src.includes("VITE_MAINNET_FEE_COLLECTOR_ADDRESS || 'XB3QOFNGGL7DENKPBW2RO3OVIXLOVLQ5F537V4JZ'"),
+    'nativeL1Exchange.ts must NEVER fall back to Testnet-derived XB3QOF...V4JZ on Mainnet'
+  );
+  const MAINNET_GEN_HASH = '10540AD3A1BF46B1A05D8B1CF0252BC9FB2E0B53CFD748262B0CE341CEAFEB6B';
+  const MAINNET_XPX_ID = '402B2F579FAEBC59';
+  const MAINNET_USDT_ID = '1111222233334444';
+  const MAINNET_BNB_ID = '5555666677778888';
+  const mainnetSigner = Account.generateNewAccount(184);
+  const mainnetMakerPub = Account.generateNewAccount(184).publicKey;
+  const freshMainnetFeeAddr = Account.generateNewAccount(184).address.plain();
+  const attackerMainnetFeeAddr = Account.generateNewAccount(184).address.plain();
+
+  const loadMainnetNativeL1 = (envObj, suffix) => {
+    const t = esbuild.transformSync(src, {
+      loader: 'ts',
+      format: 'cjs',
+      target: 'es2020',
+      define: { 'import.meta.env': JSON.stringify(envObj) },
+    });
+    const p = path.join(outDir, `nativeL1Exchange_mainnet_${suffix}.js`);
+    fs.writeFileSync(
+      p,
+      t.code.replace(
+        /require\(["']tsjs-xpx-chain-sdk["']\)/g,
+        `require(${JSON.stringify(path.join(ROOT, 'node_modules/tsjs-xpx-chain-sdk'))})`
+      ),
+      'utf8'
+    );
+    return require(p);
+  };
+
+  const baseMainnetEnv = {
+    VITE_SIRIUS_MAINNET_USDT_MOSAIC_ID: MAINNET_USDT_ID,
+    VITE_SIRIUS_MAINNET_BNB_MOSAIC_ID: MAINNET_BNB_ID,
+  };
+  const mainnetUnpinnedMod = loadMainnetNativeL1(baseMainnetEnv, 'unpinned');
+  const mainnetPinnedMod = loadMainnetNativeL1(
+    { ...baseMainnetEnv, VITE_MAINNET_FEE_COLLECTOR_ADDRESS: freshMainnetFeeAddr },
+    'pinned'
+  );
+  const mainnetForbiddenMod = loadMainnetNativeL1(
+    { ...baseMainnetEnv, VITE_MAINNET_FEE_COLLECTOR_ADDRESS: 'XB3QOFNGGL7DENKPBW2RO3OVIXLOVLQ5F537V4JZ' },
+    'forbidden'
+  );
+
+  const makeMainnetTradePlan = (feeRecipient) => ({
+    networkType: 184,
+    generationHash: MAINNET_GEN_HASH,
+    maxFeeAtomic: '400000',
+    transactions: [
+      {
+        kind: 'EXCHANGE_OFFER',
+        offers: [{ mosaicId: MAINNET_USDT_ID, mosaicAmount: '45000', cost: '100000000', type: 1, ownerPublicKey: mainnetMakerPub }],
+      },
+      ...(feeRecipient
+        ? [{ kind: 'TRANSFER_UI_FEE', recipientAddress: feeRecipient, mosaicId: MAINNET_XPX_ID, amountAtomic: '1000000' }]
+        : []),
+    ],
+  });
+  const mainnetBounds = (expectedUiFeeAtomic) => ({
+    intent: 'TRADE',
+    pair: 'xpx_usdt',
+    side: 'BUY',
+    orderType: 'LIMIT',
+    limitPrice: 0.00045,
+    requestedBaseAtomic: '100000000',
+    is2Hop: false,
+    expectedUiFeeAtomic,
+    summary: { sweepBaseAtomic: '100000000', sweepQuoteAtomic: '45000' },
+  });
+
+  // (m1) Unpinned Mainnet: 0-fee trade signs cleanly
+  const signedNoFee = mainnetUnpinnedMod.buildAndSignL1TxPlan(mainnetSigner, makeMainnetTradePlan(null), mainnetBounds('0'));
+  assert.ok(signedNoFee && signedNoFee.hash, 'Mainnet 0-fee trade must sign cleanly when VITE_MAINNET_FEE_COLLECTOR_ADDRESS is unset');
+
+  // (m2) Unpinned Mainnet: ANY TRANSFER_UI_FEE (Testnet-derived XB3QOF...V4JZ OR random X...) MUST fail closed!
+  assert.throws(
+    () =>
+      mainnetUnpinnedMod.buildAndSignL1TxPlan(
+        mainnetSigner,
+        makeMainnetTradePlan('XB3QOFNGGL7DENKPBW2RO3OVIXLOVLQ5F537V4JZ'),
+        mainnetBounds('1000000')
+      ),
+    /Security refusal: TRANSFER_UI_FEE rejected on network 184 because no official fee collector address is pinned/
+  );
+  assert.throws(
+    () =>
+      mainnetUnpinnedMod.buildAndSignL1TxPlan(
+        mainnetSigner,
+        makeMainnetTradePlan(attackerMainnetFeeAddr),
+        mainnetBounds('1000000')
+      ),
+    /Security refusal: TRANSFER_UI_FEE rejected on network 184 because no official fee collector address is pinned/
+  );
+
+  // (m3) Pinned Mainnet: exact pinned fresh X... signs cleanly; any other X... (or XB3QOF...V4JZ) is refused!
+  const signedPinnedFee = mainnetPinnedMod.buildAndSignL1TxPlan(
+    mainnetSigner,
+    makeMainnetTradePlan(freshMainnetFeeAddr),
+    mainnetBounds('1000000')
+  );
+  assert.ok(signedPinnedFee && signedPinnedFee.hash, 'Mainnet trade with TRANSFER_UI_FEE to pinned address must sign cleanly');
+  assert.throws(
+    () =>
+      mainnetPinnedMod.buildAndSignL1TxPlan(
+        mainnetSigner,
+        makeMainnetTradePlan(attackerMainnetFeeAddr),
+        mainnetBounds('1000000')
+      ),
+    /Security refusal: unpinned TRANSFER_UI_FEE recipientAddress/
+  );
+
+  // (m4) Misconfigured Mainnet build with forbidden Testnet-derived XB3QOF...V4JZ MUST still fail closed!
+  assert.throws(
+    () =>
+      mainnetForbiddenMod.buildAndSignL1TxPlan(
+        mainnetSigner,
+        makeMainnetTradePlan('XB3QOFNGGL7DENKPBW2RO3OVIXLOVLQ5F537V4JZ'),
+        mainnetBounds('1000000')
+      ),
+    /Security refusal: TRANSFER_UI_FEE rejected on network 184 because no official fee collector address is pinned/
+  );
+
+  console.log('✅ Hunt #6..#17 + rc-8 + Mainnet fee collector fail-closed tests passed!');
 } finally {
   fs.rmSync(outDir, { recursive: true, force: true });
 }
