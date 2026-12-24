@@ -134,3 +134,51 @@ test('rc-10 (Hunt #20 F-1/F-2/F-3/F-4): atomic password change, remote key re-en
   assert.strictEqual(pkg.dependencies['vite-plugin-node-polyfills'], undefined, 'vite-plugin-node-polyfills must not be in runtime dependencies');
   assert.ok(pkg.devDependencies['vite-plugin-node-polyfills'], 'vite-plugin-node-polyfills must be in devDependencies');
 });
+
+test('rc-11 (Hunt #22 I-4 & Hunt #25 V-1..V-4 + Welcome Gas UI): required currency pin, scoped remote-key migration & unverified validator auto-select blocked', () => {
+  // 1. Hunt #22 I-4: omitting network.currency MUST be rejected
+  const cpiSrc = fs.readFileSync(path.join(ROOT, 'src/util/chainProfileIntegrity.ts'), 'utf8');
+  const transpiledCpi = ts.transpileModule(cpiSrc, {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020, esModuleInterop: true },
+  }).outputText;
+  const cpiExports = {};
+  const cpiMod = { exports: cpiExports };
+  new Function('exports', 'module', transpiledCpi)(cpiExports, cpiMod);
+  const profiles = JSON.parse(fs.readFileSync(path.join(ROOT, 'public/chainProfile.json'), 'utf8'));
+  const noCurr = JSON.parse(JSON.stringify(profiles['Sirius Mainnet']));
+  delete noCurr.network.currency;
+  const noCurrRes = cpiMod.exports.verifyPresetChainProfile('Sirius Mainnet', noCurr);
+  assert.strictEqual(noCurrRes.valid, false, 'Profile omitting network.currency must be rejected (I-4)');
+
+  // 2. Hunt #25 V-1: ValidatorDiscoveryService marks metadata unverified & ineligible; ViewDelegatedHarvesting refuses auto-select & encryption
+  const vdsSrc = fs.readFileSync(
+    path.join(ROOT, 'src/modules/services/submodule/delegatedHarvesting/services/ValidatorDiscoveryService.ts'),
+    'utf8'
+  );
+  assert.ok(vdsSrc.includes('unverifiedMetadata: true'), 'On-chain metadata candidates must be tagged unverifiedMetadata: true');
+  assert.ok(vdsSrc.includes('eligible: !isUnverified'), 'Unverified on-chain metadata must NOT be marked eligible');
+
+  const harvSrc = fs.readFileSync(
+    path.join(ROOT, 'src/modules/services/submodule/delegatedHarvesting/views/ViewDelegatedHarvesting.vue'),
+    'utf8'
+  );
+  assert.ok(harvSrc.includes('!v.unverifiedMetadata'), 'refreshValidators must never auto-select unverified metadata');
+  assert.ok(harvSrc.includes('activeSelVal.unverifiedMetadata'), 'executeOnChainDelegation must refuse unverified metadata targets');
+  assert.ok(harvSrc.includes('): boolean =>'), 'saveEncryptedRemoteKey must return boolean success indicator (V-2)');
+  assert.ok(harvSrc.includes('typeof parsed.privateKey === "string"'), 'getStoredRemoteKeyRecord must purge JSON plaintext legacy keys (V-4)');
+
+  // 3. Hunt #25 V-3: changeAccountPassword scopes sirius_remote_key_* strictly to current wallet accounts & reports failures
+  const chgSrc = fs.readFileSync(
+    path.join(ROOT, 'src/modules/services/submodule/settings/components/changeAccountPassword.vue'),
+    'utf8'
+  );
+  assert.ok(chgSrc.includes('walletAccountIds'), 'Password change must scope remote key migration to current wallet accounts');
+  assert.ok(chgSrc.includes('failedRemoteKeyCount'), 'Password change must surface remote-key migration failures');
+
+  // 4. Bridge modal welcome gas drip note
+  const bridgeModalSrc = fs.readFileSync(
+    path.join(ROOT, 'src/modules/services/submodule/clob/components/BscBridgeModal.vue'),
+    'utf8'
+  );
+  assert.ok(bridgeModalSrc.includes('welcomeGasXpx'), 'BscBridgeModal must display dynamic welcomeGasXpx notice');
+});

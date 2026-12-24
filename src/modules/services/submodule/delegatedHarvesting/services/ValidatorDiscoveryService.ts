@@ -18,6 +18,7 @@ export interface ValidatorCandidate {
   nodePublicKey?: string;
   location?: string;
   isDefault?: boolean;
+  unverifiedMetadata?: boolean;
   maxSlots?: number;
 }
 
@@ -148,6 +149,7 @@ export class ValidatorDiscoveryService {
               nodePublicKey: parsed.nodePublicKey || parsed.harvestPublicKey || targetPub,
               location: cleanLocation,
               isDefault: false,
+              unverifiedMetadata: true,
               maxSlots: onchainMaxSlots,
             });
           }
@@ -181,16 +183,21 @@ export class ValidatorDiscoveryService {
     if (cleanEndpoint === "onchain" || (cleanEndpoint.length === 64 && /^[0-9a-fA-F]+$/.test(cleanEndpoint))) {
       const nodePubKey = (cleanEndpoint.length === 64 ? cleanEndpoint : (candidate.nodePublicKey || "")).toUpperCase();
       const pingMs = Math.max(10, Math.round(performance.now() - start));
+      // rc-11 (Hunt #25 V-1): NEVER mark permissionless on-chain metadata candidates eligible for auto-selection!
+      const isUnverified = Boolean(candidate.unverifiedMetadata);
       return {
         ...candidate,
         name: candidate.name === "Custom Node" && nodePubKey ? `On-Chain Validator (${nodePubKey.slice(0, 6)}...)` : candidate.name,
         endpoint: "onchain",
-        online: true,
+        online: !isUnverified,
         pingMs,
         activeSlots: 0,
         maxSlots: candidate.maxSlots || 10,
-        features: ["onchain_delegated_listener", "delegated_harvesting_hotload"],
-        eligible: true,
+        features: isUnverified ? [] : ["onchain_delegated_listener", "delegated_harvesting_hotload"],
+        eligible: !isUnverified,
+        statusReason: isUnverified
+          ? "Unverified on-chain metadata (refused for auto-delegation; verify node public key manually)"
+          : undefined,
         nodePublicKey: nodePubKey,
       };
     }

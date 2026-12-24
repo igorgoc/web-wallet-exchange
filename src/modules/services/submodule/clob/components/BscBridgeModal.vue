@@ -68,6 +68,9 @@
             Send <strong>{{ token }}</strong> on <strong>{{ bridgeInfo?.bsc?.networkName || 'BSC' }}</strong> from Binance, Trust Wallet, or any wallet.
             No memo required. Deposits are free ({{ activeTokenMeta?.minDeposit ?? (token === 'BNB' ? 0.01 : 10) }} {{ token }} minimum) and credit to
             <span class="mono">{{ shortAddr(siriusAddress) }}</span> after {{ bridgeInfo?.bsc?.minConfirmations || 15 }} confirmations.
+            <span v-if="(bridgeInfo?.sirius?.welcomeGasXpx ?? 0) > 0">
+              New Sirius wallets (&lt; 2 XPX) automatically receive <strong>{{ bridgeInfo.sirius.welcomeGasXpx }} XPX</strong> for network fees with their first deposit.
+            </span>
           </p>
 
           <div class="verify-box">

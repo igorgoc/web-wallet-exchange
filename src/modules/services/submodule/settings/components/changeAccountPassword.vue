@@ -216,13 +216,30 @@ const changeWalletPasswd = () => {
     return;
   }
 
-  // rc-10 (Hunt #20 F-2): Stage re-encryption of any encrypted delegated-harvesting remote keys
-  // (`sirius_remote_key_*`) encrypted under the old wallet password so they are never orphaned!
+  // rc-10 / rc-11 (Hunt #20 F-2 / Hunt #25 V-3): Stage re-encryption ONLY for delegated-harvesting
+  // remote keys (`sirius_remote_key_*`) belonging to THIS wallet's accounts (never touch another wallet
+  // sharing the same password in localStorage), and report any storage write errors cleanly!
+  const walletAccountIds = new Set<string>();
+  for (const acc of wallet.accounts) {
+    if (acc?.address) {
+      walletAccountIds.add(String(acc.address).toUpperCase());
+      walletAccountIds.add(String(acc.address).replace(/-/g, "").toUpperCase());
+    }
+    if (acc?.publicKey) {
+      walletAccountIds.add(String(acc.publicKey).toUpperCase());
+    }
+  }
   const stagedRemoteKeys: Array<{ storageKey: string; payloadJson: string }> = [];
+  let failedRemoteKeyCount = 0;
   try {
     for (let k = 0; k < localStorage.length; k++) {
       const storageKey = localStorage.key(k);
       if (!storageKey || !storageKey.startsWith("sirius_remote_key_")) continue;
+      const suffix = storageKey.slice("sirius_remote_key_".length).trim();
+      const suffixNorm = suffix.replace(/-/g, "").toUpperCase();
+      if (!walletAccountIds.has(suffix.toUpperCase()) && !walletAccountIds.has(suffixNorm)) {
+        continue;
+      }
       const raw = localStorage.getItem(storageKey);
       if (!raw) continue;
       let parsed: any = null;
@@ -250,6 +267,8 @@ const changeWalletPasswd = () => {
           storageKey,
           payloadJson: JSON.stringify({ algo: reEnc.algo, encrypted: reEnc.encrypted, iv: reEnc.iv }),
         });
+      } else {
+        failedRemoteKeyCount += 1;
       }
     }
   } catch (_) {}
@@ -264,12 +283,24 @@ const changeWalletPasswd = () => {
   for (const rk of stagedRemoteKeys) {
     try {
       localStorage.setItem(rk.storageKey, rk.payloadJson);
-    } catch (_) {}
+    } catch (_) {
+      failedRemoteKeyCount += 1;
+    }
   }
 
   passwd.value = "";
   clearInput();
-  showSuccess();
+  if (failedRemoteKeyCount > 0) {
+    toast.add({
+      severity: "warn",
+      summary: "Password Changed (Remote Keys Notice)",
+      detail: `Wallet password updated, but ${failedRemoteKeyCount} saved harvesting key(s) could not be migrated — re-enter them from backup if needed.`,
+      group: "br",
+      life: 6000,
+    });
+  } else {
+    showSuccess();
+  }
   logout();
 };
 </script>
