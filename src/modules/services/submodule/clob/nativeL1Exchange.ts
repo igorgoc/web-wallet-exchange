@@ -25,6 +25,7 @@ import {
   NetworkType,
   PlainMessage,
   PublicAccount,
+  RawAddress,
   RemoveExchangeOffer,
   RemoveExchangeOfferTransaction,
   SignedTransaction,
@@ -58,14 +59,25 @@ const CANONICAL_PAIR_MOSAICS_BY_NET: Record<number, { usdt: string; bnb: string 
       .toUpperCase(),
   },
 };
+const FORBIDDEN_MAINNET_UI_FEE_RECIPIENTS = new Set<string>([
+  'XB3QOFNGGL7DENKPBW2RO3OVIXLOVLQ5F537V4JZ', // Derived from Testnet default fee collector pubkey — never allow on Mainnet
+]);
+function parsePinnedMainnetFeeCollector(raw: unknown): string[] {
+  const addr = String(raw || '').replace(/[- ]/g, '').trim().toUpperCase();
+  if (!addr || !/^X[A-Z2-7]{39}$/.test(addr) || FORBIDDEN_MAINNET_UI_FEE_RECIPIENTS.has(addr)) {
+    return [];
+  }
+  try {
+    const decoded = RawAddress.stringToAddress(addr);
+    if (decoded[0] !== 184 || !RawAddress.isValidAddress(decoded)) return [];
+  } catch (_) {
+    return [];
+  }
+  return [addr];
+}
 const OFFICIAL_UI_FEE_RECIPIENTS_BY_NET: Record<number, string[]> = {
   168: ['VB3QOFNGGL7DENKPBW2RO3OVIXLOVLQ5F5WLG4XE'],
-  184: [
-    String((import.meta as any).env?.VITE_MAINNET_FEE_COLLECTOR_ADDRESS || 'XB3QOFNGGL7DENKPBW2RO3OVIXLOVLQ5F537V4JZ')
-      .replace(/[- ]/g, '')
-      .trim()
-      .toUpperCase(),
-  ].filter(Boolean),
+  184: parsePinnedMainnetFeeCollector((import.meta as any).env?.VITE_MAINNET_FEE_COLLECTOR_ADDRESS),
 };
 // Hunt #11 C-1: Client-pinned canonical Sirius bridge burn recipient addresses (NEVER trust /api/bridge/info!)
 const CANONICAL_SIRIUS_BRIDGE_ADDRESS_BY_NET: Record<number, string> = {
@@ -851,7 +863,12 @@ export function buildAndSignL1TxPlan(
       if (feeRecipient.length < 39 || !feeRecipient.startsWith(expectedPrefix)) {
         throw new Error(`Security refusal: invalid TRANSFER_UI_FEE recipientAddress (${desc.recipientAddress || 'empty'})`);
       }
-      if (allowedRecipients.length > 0 && !allowedRecipients.includes(feeRecipient)) {
+      if (allowedRecipients.length === 0) {
+        throw new Error(
+          `Security refusal: TRANSFER_UI_FEE rejected on network ${signerNetType} because no official fee collector address is pinned`
+        );
+      }
+      if (!allowedRecipients.includes(feeRecipient)) {
         throw new Error(`Security refusal: unpinned TRANSFER_UI_FEE recipientAddress (${feeRecipient})`);
       }
       const mHex = String(desc.mosaicId || '').trim().toUpperCase();
