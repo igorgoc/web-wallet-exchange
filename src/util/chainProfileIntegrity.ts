@@ -145,15 +145,13 @@ export function verifyPresetChainProfile(
       }
     }
   }
-  // Pin native currency invariants (prevents currency spoofing in cached/remote profile)
+  // Pin native currency invariants (rc-11 Hunt #22 I-4: REQUIRED, never skip when omitted!)
   const currency = profileData.network?.currency;
-  if (currency) {
-    if (String(currency.name || '') !== 'XPX' || Number(currency.divisibility) !== 6) {
-      return {
-        valid: false,
-        error: `Security refusal: "${profileName}" network.currency does not match pinned XPX/6`,
-      };
-    }
+  if (!currency || String(currency.name || '') !== 'XPX' || Number(currency.divisibility) !== 6) {
+    return {
+      valid: false,
+      error: `Security refusal: "${profileName}" network.currency is missing or does not match pinned XPX/6`,
+    };
   }
   return { valid: true, error: null };
 }

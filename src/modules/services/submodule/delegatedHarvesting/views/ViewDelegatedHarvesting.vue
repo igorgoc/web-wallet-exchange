@@ -772,6 +772,13 @@ const getStoredRemoteKeyRecord = (
       if (parsed && parsed.encrypted && parsed.iv) {
         return { type: "encrypted", data: parsed };
       }
+      // rc-11 (Hunt #25 V-4): Also purge JSON-encoded plaintext 64-hex strings or legacy {privateKey} objects
+      if (
+        (typeof parsed === "string" && /^[0-9a-fA-F]{64}$/.test(parsed.trim())) ||
+        (parsed && typeof parsed === "object" && typeof parsed.privateKey === "string")
+      ) {
+        localStorage.removeItem(storageKey);
+      }
     } catch {
       // Review C-2: Purge legacy plaintext 64-hex remote keys from localStorage instead of loading them
       if (/^[0-9a-fA-F]{64}$/.test(raw.trim())) {
@@ -786,8 +793,8 @@ const saveEncryptedRemoteKey = (
   keyIdentifier: string,
   privateKeyHex: string,
   passwordStr: string
-) => {
-  if (!keyIdentifier || !privateKeyHex || !passwordStr) return;
+): boolean => {
+  if (!keyIdentifier || !privateKeyHex || !passwordStr) return false;
   try {
     const encV2 = encryptPrivateKeyV2(passwordStr, privateKeyHex);
     const payload: EncryptedRemoteKeyData = {
@@ -796,8 +803,10 @@ const saveEncryptedRemoteKey = (
       iv: encV2.iv,
     };
     localStorage.setItem("sirius_remote_key_" + keyIdentifier, JSON.stringify(payload));
+    return true;
   } catch (err) {
     console.error("Failed to encrypt remote key for storage:", err);
+    return false;
   }
 };
 
@@ -862,6 +871,18 @@ const executeOnChainDelegation = async (password: string, remoteKey: string) => 
     );
   } catch {
     throw new Error("Failed to decrypt sender account private key.");
+  }
+
+  // rc-11 (Hunt #25 V-1): Refuse to encrypt a remote harvesting private key to an unverified
+  // permissionless on-chain metadata candidate — require a verified default or explicit custom node public key!
+  const activeSelVal =
+    selectedValidatorId.value !== "custom"
+      ? discoveredValidators.value.find((v) => v.id === selectedValidatorId.value)
+      : null;
+  if (activeSelVal && activeSelVal.unverifiedMetadata) {
+    throw new Error(
+      "Security refusal: cannot encrypt remote harvesting key to an unverified on-chain metadata entry. Verify the validator's public key manually in Custom Node mode."
+    );
   }
 
   const targetNodeKey = targetNodePublicKey.value;
@@ -981,11 +1002,15 @@ const onConfirmPasswordModal = async () => {
     }
   } else if (passwordModalAction.value === "link") {
     if (ephemeralAccount.value && selectedAddress.value) {
-      saveEncryptedRemoteKey(
+      const savedOk = saveEncryptedRemoteKey(
         selectedAddress.value,
         ephemeralAccount.value.privateKey,
         pwd
       );
+      if (!savedOk) {
+        passwordErr.value = "Could not save encrypted remote key to browser storage (storage full or blocked). Download a backup first.";
+        return;
+      }
       unlockedPrivateKey.value = ephemeralAccount.value.privateKey;
       closePasswordModal();
       executeBroadcastLink();
@@ -993,11 +1018,11 @@ const onConfirmPasswordModal = async () => {
   } else if (passwordModalAction.value === "saveRestored") {
     const k = restoredPrivateKeyInput.value.trim();
     if (k && isValidForLinkedKey(k)) {
-      if (selectedAddress.value) {
-        saveEncryptedRemoteKey(selectedAddress.value, k, pwd);
-      }
-      if (linkedRemotePubKey.value) {
-        saveEncryptedRemoteKey(linkedRemotePubKey.value, k, pwd);
+      const okAddr = selectedAddress.value ? saveEncryptedRemoteKey(selectedAddress.value, k, pwd) : true;
+      const okPub = linkedRemotePubKey.value ? saveEncryptedRemoteKey(linkedRemotePubKey.value, k, pwd) : true;
+      if (!okAddr || !okPub) {
+        passwordErr.value = "Could not save encrypted remote key to browser storage (storage full or blocked).";
+        return;
       }
       unlockedPrivateKey.value = k;
       remotePrivateKeyInput.value = k;
@@ -1268,12 +1293,11 @@ const refreshValidators = async () => {
     const list = await ValidatorDiscoveryService.discoverAndProbeAll();
     discoveredValidators.value = list;
     if (selectedValidatorId.value !== "custom") {
-      const match = list.find((v) => v.id === selectedValidatorId.value);
+      const match = list.find((v) => v.id === selectedValidatorId.value && !v.unverifiedMetadata);
       if (!match) {
-        const firstEligible = list.find((v) => v.eligible) || list[0];
-        if (firstEligible) {
-          selectedValidatorId.value = firstEligible.id;
-        }
+        // rc-11 (Hunt #25 V-1): NEVER auto-select permissionless unverified on-chain metadata candidates!
+        const firstVerifiedDefault = list.find((v) => v.eligible && v.isDefault && !v.unverifiedMetadata);
+        selectedValidatorId.value = firstVerifiedDefault ? firstVerifiedDefault.id : "";
       }
     }
   } catch (err) {
