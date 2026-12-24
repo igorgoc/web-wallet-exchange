@@ -111,6 +111,13 @@ test('rc-10 (Hunt #20 F-1/F-2/F-3/F-4): atomic password change, remote key re-en
   assert.strictEqual(swapJson['Sirius Mainnet'].swapData.BSCChainId, 56, 'Sirius Mainnet swap profile must use BSC Mainnet chainId 56 (F-4)');
   assert.strictEqual(swapJson['Sirius Mainnet'].swapData.BSCScanUrl, 'https://bscscan.com/tx/');
 
+  const cfgJsSrc = fs.readFileSync(path.join(ROOT, 'public/configuration.js'), 'utf8');
+  const cfgSandbox = {};
+  new Function('var dynamic_configuration; ' + cfgJsSrc + '; this.cfg = dynamic_configuration;').call(cfgSandbox);
+  assert.strictEqual(cfgSandbox.cfg.chainSwap['Sirius Mainnet'].swapData.BSCChainId, 56, 'public/configuration.js Sirius Mainnet must use BSC Mainnet chainId 56');
+  assert.strictEqual(cfgSandbox.cfg.chainSwap['Sirius Mainnet'].swapData.BSCScanUrl, 'https://bscscan.com/tx/');
+  assert.strictEqual(cfgSandbox.cfg.chainSwap['Sirius Mainnet'].swapData.BSCNetworkName, 'BSC Mainnet');
+
   const cpiSrc = fs.readFileSync(path.join(ROOT, 'src/util/chainProfileIntegrity.ts'), 'utf8');
   const transpiledCpi = ts.transpileModule(cpiSrc, {
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020, esModuleInterop: true },

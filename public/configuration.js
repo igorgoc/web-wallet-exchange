@@ -2,9 +2,11 @@ dynamic_configuration = {
     backupOldWallet: true,
     chainProfile: {
         "Sirius Mainnet": {
-          "version": "0.7.1",
+          "version": "0.9.0",
           "apiNodes":[
-              "betelgeuse.xpxsirius.io"
+              "betelgeuse.xpxsirius.io",
+              "arcturus.xpxsirius.io",
+              "aldebaran.xpxsirius.io"
           ],
           "httpPort": 3000,
           "generationHash": "10540AD3A1BF46B1A05D8B1CF0252BC9FB2E0B53CFD748262B0CE341CEAFEB6B",
@@ -97,11 +99,11 @@ dynamic_configuration = {
             "swap_SERVICE_URL": "/api/swap",
             "gasPriceConsultURL": "/api/swap/gas",
             "priceConsultURL": "/api/swap",
-            "BSCChainId": 97,
+            "BSCChainId": 56,
             "ETHChainId": 1,
-            "BSCScanUrl": "https://testnet.bscscan.com/tx/",
+            "BSCScanUrl": "https://bscscan.com/tx/",
             "ETHScanUrl": "https://etherscan.io/tx/",
-            "BSCNetworkName": "BSC Testnet",
+            "BSCNetworkName": "BSC Mainnet",
             "ETHNetworkName": "Ethereum",
             "nis1SwapData": {
               "timeOutTransactionNis1": 20000,
