@@ -115,7 +115,9 @@ import {
   decryptPrivateKeyV2,
   encryptPrivateKeyV2,
 } from "@/util/keystoreKdf";
-import { Crypto, WalletAlgorithm } from "tsjs-xpx-chain-sdk";
+import { Account, Crypto, NetworkType, WalletAlgorithm } from "tsjs-xpx-chain-sdk";
+import { commitAtomicStorageWrites } from "@/util/atomicPasswordChange";
+import { SimpleWallets } from "@/models/simpleWallets";
 
 const { t } = useI18n();
 const toggleModal = ref(false);
@@ -216,9 +218,8 @@ const changeWalletPasswd = () => {
     return;
   }
 
-  // rc-10 / rc-11 (Hunt #20 F-2 / Hunt #25 V-3): Stage re-encryption ONLY for delegated-harvesting
-  // remote keys (`sirius_remote_key_*`) belonging to THIS wallet's accounts (never touch another wallet
-  // sharing the same password in localStorage), and report any storage write errors cleanly!
+  // rc-13 (Astra M-06): Stage re-encryption ONLY for delegated-harvesting remote keys (`sirius_remote_key_*`)
+  // belonging to THIS wallet's accounts, verify derived keypairs, and fail closed BEFORE touching localStorage!
   const walletAccountIds = new Set<string>();
   for (const acc of wallet.accounts) {
     if (acc?.address) {
@@ -229,8 +230,8 @@ const changeWalletPasswd = () => {
       walletAccountIds.add(String(acc.publicKey).toUpperCase());
     }
   }
-  const stagedRemoteKeys: Array<{ storageKey: string; payloadJson: string }> = [];
-  let failedRemoteKeyCount = 0;
+  const stagedRemoteKeys: Array<{ key: string; value: string }> = [];
+  const activeNetType = AppState.networkType || NetworkType.TEST_NET;
   try {
     for (let k = 0; k < localStorage.length; k++) {
       const storageKey = localStorage.key(k);
@@ -246,61 +247,106 @@ const changeWalletPasswd = () => {
       try {
         parsed = JSON.parse(raw);
       } catch {
-        continue;
+        throw new Error(`Corrupt remote keystore entry (${storageKey}); aborting password change before modifying storage.`);
       }
       if (!parsed || typeof parsed.encrypted !== "string" || typeof parsed.iv !== "string") continue;
       let remotePriv = "";
-      try {
-        if (isKeystoreV2(parsed.encrypted)) {
-          remotePriv = decryptPrivateKeyV2(oldPasswordStr, parsed.encrypted, parsed.iv);
-        } else {
-          const common = { password: oldPasswordStr, privateKey: "" };
-          Crypto.passwordToPrivateKey(common, { encrypted: parsed.encrypted, iv: parsed.iv }, WalletAlgorithm.Pass_bip32);
-          remotePriv = common.privateKey || "";
-        }
-      } catch {
-        remotePriv = "";
-      }
-      if (remotePriv && /^[0-9a-fA-F]{64}$/.test(remotePriv)) {
-        const reEnc = encryptPrivateKeyV2(newPasswordStr, remotePriv);
-        stagedRemoteKeys.push({
-          storageKey,
-          payloadJson: JSON.stringify({ algo: reEnc.algo, encrypted: reEnc.encrypted, iv: reEnc.iv }),
-        });
+      if (isKeystoreV2(parsed.encrypted)) {
+        remotePriv = decryptPrivateKeyV2(oldPasswordStr, parsed.encrypted, parsed.iv);
       } else {
-        failedRemoteKeyCount += 1;
+        const common = { password: oldPasswordStr, privateKey: "" };
+        Crypto.passwordToPrivateKey(common, { encrypted: parsed.encrypted, iv: parsed.iv }, WalletAlgorithm.Pass_bip32);
+        remotePriv = common.privateKey || "";
       }
+      if (!remotePriv || !/^[0-9a-fA-F]{64}$/.test(remotePriv)) {
+        throw new Error(`Failed to decrypt remote harvesting key (${storageKey}); aborting password change.`);
+      }
+      // Verify the decrypted remote private key produces a valid Sirius keypair (and matches stored publicKey if present)
+      const derivedRemote = Account.createFromPrivateKey(remotePriv, activeNetType, 1);
+      if (
+        typeof parsed.publicKey === "string" &&
+        /^[0-9a-fA-F]{64}$/.test(parsed.publicKey.trim()) &&
+        derivedRemote.publicKey.toUpperCase() !== parsed.publicKey.trim().toUpperCase()
+      ) {
+        throw new Error(`Derived public key mismatch for remote keystore (${storageKey}); aborting password change.`);
+      }
+      const reEnc = encryptPrivateKeyV2(newPasswordStr, remotePriv);
+      const nextPayload: Record<string, any> = {
+        algo: reEnc.algo,
+        encrypted: reEnc.encrypted,
+        iv: reEnc.iv,
+      };
+      if (typeof parsed.publicKey === "string" && parsed.publicKey.trim()) {
+        nextPayload.publicKey = derivedRemote.publicKey;
+      }
+      stagedRemoteKeys.push({
+        key: storageKey,
+        value: JSON.stringify(nextPayload),
+      });
     }
-  } catch (_) {}
-
-  // Commit all staged updates atomically now that every account decrypted & re-encrypted cleanly
-  for (let i = 0; i < stagedAccounts.length; i++) {
-    wallet.accounts[i].algo = stagedAccounts[i].algo;
-    wallet.accounts[i].encrypted = stagedAccounts[i].encrypted;
-    wallet.accounts[i].iv = stagedAccounts[i].iv;
+  } catch (e: any) {
+    err.value = e?.message || "Failed to stage remote harvesting keys; password was NOT changed.";
+    toast.add({
+      severity: "error",
+      summary: "Password Change Aborted",
+      detail: err.value,
+      group: "br",
+      life: 6000,
+    });
+    return;
   }
-  walletState.wallets.saveMyWalletOnlytoLocalStorage(wallet);
-  for (const rk of stagedRemoteKeys) {
-    try {
-      localStorage.setItem(rk.storageKey, rk.payloadJson);
-    } catch (_) {
-      failedRemoteKeyCount += 1;
+
+  // Snapshot in-memory account ciphertexts so we can restore them cleanly if storage commit fails
+  const prevAccountState = wallet.accounts.map((acc) => ({
+    algo: acc.algo,
+    encrypted: acc.encrypted,
+    iv: acc.iv,
+  }));
+
+  try {
+    for (let i = 0; i < stagedAccounts.length; i++) {
+      wallet.accounts[i].algo = stagedAccounts[i].algo;
+      wallet.accounts[i].encrypted = stagedAccounts[i].encrypted;
+      wallet.accounts[i].iv = stagedAccounts[i].iv;
     }
+
+    // Prepare updated `sw` payload without writing yet, then commit `sw` + all wallet-scoped remote keys
+    // atomically with full snapshot rollback and mandatory readback verification!
+    const walletsInstance = new SimpleWallets();
+    const walletIndex = walletsInstance.wallets.findIndex(
+      (w) => w.name === wallet.name && w.networkName === wallet.networkName
+    );
+    if (walletIndex < 0) {
+      throw new Error("Active wallet record not found in localStorage; password was NOT changed.");
+    }
+    walletsInstance.wallets[walletIndex] = wallet;
+    const nextSwJson = JSON.stringify(walletsInstance.wallets);
+
+    commitAtomicStorageWrites(localStorage, [
+      { key: "sw", value: nextSwJson },
+      ...stagedRemoteKeys,
+    ]);
+  } catch (e: any) {
+    // Restore in-memory wallet account ciphertexts to exact pre-change state
+    for (let i = 0; i < prevAccountState.length; i++) {
+      wallet.accounts[i].algo = prevAccountState[i].algo;
+      wallet.accounts[i].encrypted = prevAccountState[i].encrypted;
+      wallet.accounts[i].iv = prevAccountState[i].iv;
+    }
+    err.value = e?.message || "Storage write failed; password change rolled back completely.";
+    toast.add({
+      severity: "error",
+      summary: "Password Change Aborted",
+      detail: err.value,
+      group: "br",
+      life: 6000,
+    });
+    return;
   }
 
   passwd.value = "";
   clearInput();
-  if (failedRemoteKeyCount > 0) {
-    toast.add({
-      severity: "warn",
-      summary: "Password Changed (Remote Keys Notice)",
-      detail: `Wallet password updated, but ${failedRemoteKeyCount} saved harvesting key(s) could not be migrated — re-enter them from backup if needed.`,
-      group: "br",
-      life: 6000,
-    });
-  } else {
-    showSuccess();
-  }
+  showSuccess();
   logout();
 };
 </script>

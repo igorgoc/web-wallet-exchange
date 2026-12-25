@@ -982,7 +982,152 @@ try {
     /Security refusal: TRANSFER_UI_FEE rejected on network 184 because no official fee collector address is pinned/
   );
 
-  console.log('✅ Hunt #6..#17 + rc-8 + Mainnet fee collector fail-closed tests passed!');
+  // (n) rc-13 (Astra M-07 & L-01): ZERO +0.5 XPX quantity slack, ZERO hidden 0.5%/1% worse-price slack, and bounded resting duration [1, 57600]!
+  // (n1) 1 XPX requested -> server inflating to 1.5 XPX (old +500_000 slack!) MUST throw!
+  assert.throws(
+    () =>
+      mod.buildAndSignL1TxPlan(
+        signer,
+        {
+          networkType: 168,
+          generationHash: GEN_HASH,
+          maxFeeAtomic: '200000',
+          transactions: [
+            {
+              kind: 'EXCHANGE_OFFER',
+              offers: [{ mosaicId: USDT_ID, mosaicAmount: '375000', cost: '1500000', type: 1, ownerPublicKey: makerPub }],
+            },
+          ],
+        },
+        {
+          intent: 'TRADE',
+          pair: 'xpx_usdt',
+          side: 'BUY',
+          orderType: 'LIMIT',
+          limitPrice: 0.25,
+          requestedBaseAtomic: '1000000', // User requested 1.0 XPX, NOT 1.5 XPX!
+          is2Hop: false,
+        }
+      ),
+    /Security refusal: 1-hop signed base XPX \(1500000\) exceeds user requestedBaseAtomic \(1000000\)/
+  );
+
+  // (n2) Hidden 0.4% worse BUY price on sweep (0.251 vs limitPrice 0.25) MUST throw (no 0.5% slack)!
+  assert.throws(
+    () =>
+      mod.buildAndSignL1TxPlan(
+        signer,
+        {
+          networkType: 168,
+          generationHash: GEN_HASH,
+          maxFeeAtomic: '200000',
+          transactions: [
+            {
+              kind: 'EXCHANGE_OFFER',
+              offers: [{ mosaicId: USDT_ID, mosaicAmount: '25100000', cost: '100000000', type: 1, ownerPublicKey: makerPub }],
+            },
+          ],
+        },
+        {
+          intent: 'TRADE',
+          pair: 'xpx_usdt',
+          side: 'BUY',
+          orderType: 'LIMIT',
+          limitPrice: 0.25,
+          requestedBaseAtomic: '100000000',
+          is2Hop: false,
+        }
+      ),
+    /Security refusal: BUY leg price .* exceeds user limitPrice/
+  );
+
+  // (n3) Hidden 0.8% worse resting SELL price (0.248 vs limitPrice 0.25) MUST throw (no 1% slack)!
+  assert.throws(
+    () =>
+      mod.buildAndSignL1TxPlan(
+        signer,
+        {
+          networkType: 168,
+          generationHash: GEN_HASH,
+          maxFeeAtomic: '200000',
+          transactions: [
+            {
+              kind: 'ADD_EXCHANGE_OFFER',
+              offers: [{ mosaicId: USDT_ID, mosaicAmount: '24800000', cost: '100000000', type: 1, duration: '57600' }],
+            },
+          ],
+        },
+        {
+          intent: 'TRADE',
+          pair: 'xpx_usdt',
+          side: 'SELL',
+          orderType: 'LIMIT',
+          limitPrice: 0.25,
+          requestedBaseAtomic: '100000000',
+          is2Hop: false,
+        }
+      ),
+    /Security refusal: resting SELL offer price .* is below user limitPrice/
+  );
+
+  // (n4) L-01: Malformed, zero, fractional, non-canonical leading-zero, or excessive (>57600) resting duration MUST throw!
+  for (const badDur of ['0', '57601', '999999999999', '10.5', '00100', '-5', '']) {
+    assert.throws(
+      () =>
+        mod.buildAndSignL1TxPlan(
+          signer,
+          {
+            networkType: 168,
+            generationHash: GEN_HASH,
+            maxFeeAtomic: '200000',
+            transactions: [
+              {
+                kind: 'ADD_EXCHANGE_OFFER',
+                offers: [{ mosaicId: USDT_ID, mosaicAmount: '25000000', cost: '100000000', type: 0, duration: badDur }],
+              },
+            ],
+          },
+          {
+            intent: 'TRADE',
+            pair: 'xpx_usdt',
+            side: 'BUY',
+            orderType: 'LIMIT',
+            limitPrice: 0.25,
+            requestedBaseAtomic: '100000000',
+            is2Hop: false,
+          }
+        ),
+      /Security refusal: .*duration/,
+      `Bad duration "${badDur}" must be rejected before SDK construction`
+    );
+  }
+  // Honest bounded resting BUY offer (exact limitPrice 0.25, duration 57600) signs cleanly!
+  const honestRest = mod.buildAndSignL1TxPlan(
+    signer,
+    {
+      networkType: 168,
+      generationHash: GEN_HASH,
+      maxFeeAtomic: '200000',
+      transactions: [
+        {
+          kind: 'ADD_EXCHANGE_OFFER',
+          offers: [{ mosaicId: USDT_ID, mosaicAmount: '25000000', cost: '100000000', type: 0, duration: '57600' }],
+        },
+      ],
+    },
+    {
+      intent: 'TRADE',
+      pair: 'xpx_usdt',
+      side: 'BUY',
+      orderType: 'LIMIT',
+      limitPrice: 0.25,
+      requestedBaseAtomic: '100000000',
+      is2Hop: false,
+    }
+  );
+  assert.ok(honestRest && honestRest.hash && honestRest.hash.length === 64);
+
+  console.log('✅ Hunt #6..#17 + rc-8 + rc-13 (Astra M-07/L-01) + Mainnet fee collector fail-closed tests passed!');
 } finally {
   fs.rmSync(outDir, { recursive: true, force: true });
 }

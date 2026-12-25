@@ -112,6 +112,61 @@
     return BigInt(result) === 1n;
   }
 
+  async function queryTxReceiptViaRpc(rpcUrl, txHash) {
+    const controller = typeof AbortController === 'function' ? new AbortController() : null;
+    const timer = controller ? setTimeout(() => controller.abort(), RPC_TIMEOUT_MS) : null;
+    try {
+      const res = await fetch(rpcUrl, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        signal: controller ? controller.signal : undefined,
+        body: JSON.stringify({
+          jsonrpc: '2.0',
+          id: 1,
+          method: 'eth_getTransactionReceipt',
+          params: [txHash],
+        }),
+      });
+      if (!res.ok) throw new Error('HTTP ' + res.status);
+      const json = await res.json();
+      if (json.error) throw new Error(json.error?.message || 'Receipt RPC error');
+      return json.result || null;
+    } finally {
+      if (timer && typeof clearTimeout === 'function') clearTimeout(timer);
+    }
+  }
+
+  async function queryTxReceipt(net, txHash) {
+    // 1. Check wallet provider first (strictly verifying expected chainIdHex!)
+    if (window.ethereum && typeof window.ethereum.request === 'function') {
+      try {
+        const currentChain = await window.ethereum.request({ method: 'eth_chainId' });
+        const normCurrent =
+          typeof currentChain === 'number'
+            ? '0x' + currentChain.toString(16)
+            : String(currentChain || '').trim().toLowerCase();
+        if (normCurrent === String(net.chainIdHex).toLowerCase()) {
+          const rec = await window.ethereum.request({
+            method: 'eth_getTransactionReceipt',
+            params: [txHash],
+          });
+          if (rec && typeof rec === 'object') return rec;
+        }
+      } catch (_) {}
+    }
+    // 2. Fallback across configured public RPCs in parallel
+    const rpcUrls = net.rpcUrls || [];
+    if (rpcUrls.length > 0) {
+      const settled = await Promise.allSettled(rpcUrls.map((url) => queryTxReceiptViaRpc(url, txHash)));
+      for (const r of settled) {
+        if (r.status === 'fulfilled' && r.value && typeof r.value === 'object') {
+          return r.value;
+        }
+      }
+    }
+    return null;
+  }
+
   async function readPausedState() {
     const seq = ++statusReadSeq;
     const net = getNet();
@@ -135,9 +190,8 @@
     }
 
     const errors = [];
-    // 1. Query all configured public RPC endpoints IN PARALLEL (with 3.5s per-RPC timeout)
-    //    using Promise.allSettled so a single stale/censoring RPC returning paused=true can NEVER
-    //    suppress the emergency pause button while honest RPCs report ACTIVE (Hunt #16 L-2).
+    const observations = [];
+    // 1. Query all configured public RPC endpoints IN PARALLEL (with 3.5s per-RPC timeout).
     const rpcUrls = net.rpcUrls || [];
     if (rpcUrls.length > 0) {
       const settled = await Promise.allSettled(
@@ -149,48 +203,66 @@
         )
       );
       if (seq !== statusReadSeq) return null;
-      const values = settled.filter((r) => r.status === 'fulfilled').map((r) => r.value);
-      if (values.length > 0) {
-        // Fail-open rule: if ANY responding RPC says ACTIVE (false), treat as ACTIVE!
-        let isPaused = values.every((v) => v === true);
-        // If only a single public RPC responded `true` (others failed), cross-check with wallet RPC when available
-        if (isPaused && values.length === 1 && rpcUrls.length > 1) {
-          try {
-            const walletPaused = await queryPausedViaWallet(vault, net.chainIdHex);
-            if (seq !== statusReadSeq) return null;
-            if (walletPaused === false) isPaused = false;
-          } catch (_) {}
-        }
-        vaultStatus.textContent = isPaused ? 'PAUSED' : 'ACTIVE';
-        vaultStatus.className = 'badge ' + (isPaused ? 'paused' : 'active');
-        if (connectedAccount && !pauseInFlight) {
-          pauseBtn.disabled = isPaused;
-        }
-        return isPaused;
+      for (const r of settled) {
+        if (r.status === 'fulfilled') observations.push(r.value);
       }
     }
 
-    // 2. Fallback to the connected wallet's own RPC provider (ONLY when on the exact target chain!)
-    try {
-      const isPaused = await queryPausedViaWallet(vault, net.chainIdHex);
-      if (seq !== statusReadSeq) return null;
-      vaultStatus.textContent = isPaused ? 'PAUSED' : 'ACTIVE';
-      vaultStatus.className = 'badge ' + (isPaused ? 'paused' : 'active');
-      if (connectedAccount && !pauseInFlight) {
-        pauseBtn.disabled = isPaused;
+    // 2. If fewer than 2 public RPCs agreed (e.g. 0 responded or only a single uncorroborated PAUSED),
+    //    also query the connected wallet's own RPC provider (strictly on the expected chain!).
+    const needsWalletCorroboration =
+      observations.length === 0 || (observations.every((v) => v === true) && observations.length < 2);
+    if (needsWalletCorroboration) {
+      try {
+        const walletPaused = await queryPausedViaWallet(vault, net.chainIdHex);
+        if (seq !== statusReadSeq) return null;
+        observations.push(walletPaused);
+      } catch (err) {
+        errors.push('wallet: ' + (err.message || err));
       }
-      return isPaused;
-    } catch (err) {
-      errors.push('wallet: ' + (err.message || err));
     }
 
     if (seq !== statusReadSeq) return null;
+
+    // rc-13 (Astra H-01):
+    // - If ANY responding source reports ACTIVE (false) -> ACTIVE.
+    // - Require >= 2 corroborating independent sources to label PAUSED (never trust a single stale/censoring RPC!).
+    // - ALWAYS keep pauseBtn ENABLED for a connected Guardian + pinned official Vault (a redundant on-chain
+    //   pause() safely reverts with EnforcedPause, whereas disabling the button can lock out an emergency!).
+    const canPause = Boolean(connectedAccount) && isValidAddress(vault);
+    if (observations.some((v) => v === false)) {
+      vaultStatus.textContent = 'ACTIVE';
+      vaultStatus.className = 'badge active';
+      if (!pauseInFlight) pauseBtn.disabled = !canPause;
+      return false;
+    }
+
+    if (observations.length >= 2 && observations.every((v) => v === true)) {
+      vaultStatus.textContent = 'PAUSED';
+      vaultStatus.className = 'badge paused';
+      if (!pauseInFlight) pauseBtn.disabled = !canPause;
+      return true;
+    }
+
+    if (observations.length === 1 && observations[0] === true) {
+      vaultStatus.textContent = 'Status Unknown (Uncorroborated PAUSED — Fail-Open)';
+      vaultStatus.className = 'badge warn';
+      if (!pauseInFlight) pauseBtn.disabled = !canPause;
+      log(
+        '⚠️ WARNING: Only 1 RPC reported PAUSED while all other RPCs & wallet read failed.\n' +
+          'Treating status as UNKNOWN (fail-open) — Pause button remains ENABLED for pinned Vault ' +
+          vault +
+          '.\n(' +
+          errors.join(' | ') +
+          ')'
+      );
+      return null;
+    }
+
     // 3. FAIL-OPEN: Never lock the guardian out of pausing during an RPC outage!
     vaultStatus.textContent = 'Status Unknown (Fail-Open)';
     vaultStatus.className = 'badge warn';
-    if (connectedAccount && !pauseInFlight) {
-      pauseBtn.disabled = false;
-    }
+    if (!pauseInFlight) pauseBtn.disabled = !canPause;
     log(
       '⚠️ WARNING: Could not read paused() from any RPC or wallet provider.\n' +
         'Pause button is ENABLED (fail-open) for pinned official Vault ' +
@@ -263,9 +335,17 @@
       const expectedSeq = statusReadSeq + 1;
       const isPaused = await readPausedState();
       if (getNet().chainIdHex !== net.chainIdHex || pauseInFlight || statusReadSeq !== expectedSeq) return;
-      pauseBtn.disabled = !hasPinnedVault || isPaused === true;
+      // rc-13 (Astra H-01): Keep pinned-vault emergency Pause button enabled even when reads report PAUSED
+      // (a redundant pause() safely reverts on-chain, whereas disabling can lock out a real emergency!).
+      pauseBtn.disabled = !hasPinnedVault;
       if (isPaused === true) {
-        log('Connected: ' + connectedAccount + ' on ' + net.name + '\nVault is ALREADY PAUSED.');
+        log(
+          'Connected: ' +
+            connectedAccount +
+            ' on ' +
+            net.name +
+            '\nVault appears PAUSED (corroborated).\nPause button remains enabled if you need to retry (a redundant pause() safely reverts).'
+        );
       } else if (isPaused === false) {
         log(
           'Connected: ' +
@@ -282,7 +362,7 @@
             connectedAccount +
             ' on ' +
             net.name +
-            '\n⚠️ WARNING: Could not read paused() state (all RPCs & wallet eth_call failed).\n' +
+            '\n⚠️ WARNING: Could not corroborate paused() state (RPCs unreachable or uncorroborated singleton read).\n' +
             'Pause button is ENABLED (fail-open) for pinned official Vault ' +
             net.defaultVault +
             '.'
@@ -329,31 +409,85 @@
           },
         ],
       });
-      log('Pause tx broadcast!\n' + txHash + '\nWaiting for confirmation...');
+      log('Pause tx broadcast!\n' + txHash + '\nWaiting for exact receipt & corroborated paused() state...');
 
+      // rc-13 (Astra H-01): NEVER declare CONFIRMED from an unrelated paused() read alone!
+      // Verify the exact transaction receipt (txHash, target vault, status === 0x1) AND independently corroborate paused() === true.
+      let verifiedReceipt = null;
       for (let i = 0; i < 20; i++) {
         await new Promise((r) => setTimeout(r, 2500));
-        const isPaused = await readPausedState();
-        if (isPaused === true) {
-          pauseInFlight = false;
-          pauseBtn.disabled = true;
-          log('CONFIRMED — VAULT IS PAUSED!\nTx: ' + net.explorer + '/tx/' + txHash);
-          return;
+        if (!verifiedReceipt) {
+          const rec = await queryTxReceipt(net, txHash);
+          if (rec) {
+            const recHash = String(rec.transactionHash || '').toLowerCase();
+            const recTo = String(rec.to || '').toLowerCase();
+            const recStatus =
+              typeof rec.status === 'number'
+                ? '0x' + rec.status.toString(16)
+                : String(rec.status || '').trim().toLowerCase();
+            if (recHash && recHash !== String(txHash).toLowerCase()) {
+              continue;
+            }
+            if (recTo && recTo !== vault.toLowerCase()) {
+              pauseInFlight = false;
+              pauseBtn.disabled = !connectedAccount || !isValidAddress(getNet().defaultVault);
+              log(
+                '⚠️ WARNING: Transaction receipt target (' +
+                  rec.to +
+                  ') does NOT match pinned Vault (' +
+                  vault +
+                  ')!\nCheck BscScan: ' +
+                  net.explorer +
+                  '/tx/' +
+                  txHash
+              );
+              return;
+            }
+            if (recStatus === '0x0' || recStatus === '0') {
+              pauseInFlight = false;
+              pauseBtn.disabled = !connectedAccount || !isValidAddress(getNet().defaultVault);
+              const postPaused = await readPausedState();
+              log(
+                'Transaction REVERTED on-chain (' +
+                  txHash +
+                  ').\n' +
+                  (postPaused === true
+                    ? 'Vault is ALREADY PAUSED (redundant pause reverted safely).'
+                    : 'Vault may still be ACTIVE (check Guardian role/gas) — Pause button remains ENABLED.') +
+                  '\nCheck BscScan: ' +
+                  net.explorer +
+                  '/tx/' +
+                  txHash
+              );
+              return;
+            }
+            if (recStatus === '0x1' || recStatus === '1') {
+              verifiedReceipt = rec;
+            }
+          }
+        }
+        if (verifiedReceipt) {
+          const isPaused = await readPausedState();
+          if (isPaused === true) {
+            pauseInFlight = false;
+            pauseBtn.disabled = !connectedAccount || !isValidAddress(getNet().defaultVault);
+            log('CONFIRMED — VAULT IS PAUSED!\nReceipt verified (status=1, target=' + vault + ')\nTx: ' + net.explorer + '/tx/' + txHash);
+            return;
+          }
         }
       }
-      // Hunt #17 L-3: Keep pauseBtn disabled after broadcast timeout while tx may still be pending;
-      // Guardian can verify on BscScan or tap "Refresh Live Vault Status" to re-check & re-enable if ACTIVE.
+      // Keep Pause button enabled (fail-open) after timeout so the Guardian is never locked out during RPC outages!
       pauseInFlight = false;
-      pauseBtn.disabled = true;
+      pauseBtn.disabled = !connectedAccount || !isValidAddress(getNet().defaultVault);
       log(
-        'Tx broadcast (' +
-          txHash +
-          ') — confirmation still pending or RPC unreadable.\n' +
+        (verifiedReceipt
+          ? 'Receipt status=1 confirmed (' + txHash + '), but paused() corroboration timed out across RPCs.\n'
+          : 'Tx broadcast (' + txHash + ') — receipt still pending or RPCs unreadable.\n') +
           'Check BscScan: ' +
           net.explorer +
           '/tx/' +
           txHash +
-          '\nTap "Refresh Live Vault Status" to re-check (re-enables Pause if still ACTIVE).'
+          '\nPause button remains ENABLED if you need to retry.'
       );
       return;
     } catch (err) {

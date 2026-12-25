@@ -3486,9 +3486,10 @@ async function submitOrder(confirmFatFinger = false) {
       const l1Side = orderSide.value === 'sell' ? 'SELL' : 'BUY';
       const l1OrderType = orderType.value === 'Market' ? 'MARKET' : 'LIMIT';
 
+      // rc-13 (Astra M-07): Floor to exact atomic units (NEVER round user quantity UP above explicit intent!)
       const requestedBaseAtomicStr = isTwoHopPair.value
-        ? BigInt(Math.round(currentExecAmount * 1_000_000)).toString()
-        : (BigInt(Math.round(currentExecAmount)) * BigInt(1_000_000)).toString();
+        ? BigInt(Math.floor(currentExecAmount * 1_000_000 + 1e-9)).toString()
+        : BigInt(Math.floor(currentExecAmount * 1_000_000 + 1e-9)).toString();
 
       // Pillar 3: Automatic Gasless "0-XPX" First-Trade Sponsor path when user holds < 0.25 XPX and BUYS XPX!
       if (isGaslessEligible.value && l1Side === 'BUY') {
