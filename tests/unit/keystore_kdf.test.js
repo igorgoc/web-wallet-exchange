@@ -174,13 +174,13 @@ test('rc-11 (Hunt #22 I-4 & Hunt #25 V-1..V-4 + Welcome Gas UI): required curren
   assert.ok(harvSrc.includes('): boolean =>'), 'saveEncryptedRemoteKey must return boolean success indicator (V-2)');
   assert.ok(harvSrc.includes('typeof parsed.privateKey === "string"'), 'getStoredRemoteKeyRecord must purge JSON plaintext legacy keys (V-4)');
 
-  // 3. Hunt #25 V-3: changeAccountPassword scopes sirius_remote_key_* strictly to current wallet accounts & reports failures
+  // 3. Hunt #25 V-3 + rc-13 (Astra M-06): changeAccountPassword scopes sirius_remote_key_* strictly to current wallet accounts & commits atomically with rollback
   const chgSrc = fs.readFileSync(
     path.join(ROOT, 'src/modules/services/submodule/settings/components/changeAccountPassword.vue'),
     'utf8'
   );
   assert.ok(chgSrc.includes('walletAccountIds'), 'Password change must scope remote key migration to current wallet accounts');
-  assert.ok(chgSrc.includes('failedRemoteKeyCount'), 'Password change must surface remote-key migration failures');
+  assert.ok(chgSrc.includes('commitAtomicStorageWrites'), 'Password change must commit sw + remote keys atomically with rollback');
 
   // 4. Bridge modal welcome gas drip note
   const bridgeModalSrc = fs.readFileSync(

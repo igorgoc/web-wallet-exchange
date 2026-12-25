@@ -199,6 +199,55 @@ function uint64PositiveFromDecimalStr(val: string | number, label: string): UInt
   return uint64FromDecimalStr(s);
 }
 
+export const MAX_OFFER_DURATION_BLOCKS = BigInt(57600); // ~10 days at 15s/block (matches backend native_l1_exchange.js)
+
+/**
+ * rc-13 (Astra L-01): Enforce canonical positive integer offer duration bounded to [1, 57600] blocks.
+ * Rejects zero, negative, fractional, hex, leading-zero non-canonical, and excessive durations before SDK construction.
+ */
+export function parseBoundedOfferDuration(val: unknown, label = 'offer duration'): bigint {
+  const s = String(val ?? '').trim();
+  if (!/^[1-9]\d*$/.test(s)) {
+    throw new Error(`Security refusal: ${label} must be a canonical positive integer (got ${s || 'empty'})`);
+  }
+  const bi = BigInt(s);
+  if (bi <= BigInt(0) || bi > MAX_OFFER_DURATION_BLOCKS) {
+    throw new Error(
+      `Security refusal: ${label} (${bi.toString()}) exceeds maximum allowed duration (${MAX_OFFER_DURATION_BLOCKS.toString()} blocks)`
+    );
+  }
+  return bi;
+}
+
+/**
+ * rc-13 (Astra M-07): Convert a finite positive JS number (including scientific notation like 1.4e-7)
+ * into an exact BigInt rational { num, den } with zero floating-point multiplication drift.
+ */
+function parsePositiveDecimalToRational(value: number): { num: bigint; den: bigint } {
+  if (!Number.isFinite(value) || value <= 0) {
+    throw new Error(`Security refusal: expected positive finite price (got ${value})`);
+  }
+  const raw = String(value).trim().toLowerCase();
+  const [mantissa, expPart] = raw.split('e');
+  const exp = expPart ? parseInt(expPart, 10) : 0;
+  const dotIdx = mantissa.indexOf('.');
+  let digits = dotIdx === -1 ? mantissa : mantissa.slice(0, dotIdx) + mantissa.slice(dotIdx + 1);
+  const fracLen = dotIdx === -1 ? 0 : mantissa.length - dotIdx - 1;
+  digits = digits.replace(/^0+/, '') || '0';
+  const netExp = exp - fracLen;
+  let num = BigInt(digits);
+  let den = BigInt(1);
+  if (netExp >= 0) {
+    num *= BigInt('1' + '0'.repeat(netExp));
+  } else {
+    den *= BigInt('1' + '0'.repeat(-netExp));
+  }
+  if (num <= BigInt(0) || den <= BigInt(0)) {
+    throw new Error(`Security refusal: non-positive price rational for ${value}`);
+  }
+  return { num, den };
+}
+
 function buildSingleTransaction(desc: L1TxDescriptor, netType: NetworkType, maxFee: UInt64) {
   if (desc.kind === 'EXCHANGE_OFFER') {
     if (!Array.isArray(desc.offers) || desc.offers.length === 0) {
@@ -228,7 +277,7 @@ function buildSingleTransaction(desc: L1TxDescriptor, netType: NetworkType, maxF
           uint64PositiveFromDecimalStr(o.mosaicAmount ?? '', 'add offer mosaicAmount'),
           uint64PositiveFromDecimalStr(o.cost ?? '', 'add offer cost'),
           parseOfferTypeStrict(o.type),
-          uint64PositiveFromDecimalStr(o.duration || '57600', 'offer duration')
+          uint64FromDecimalStr(parseBoundedOfferDuration(o.duration, 'offer duration').toString())
         )
     );
     return AddExchangeOfferTransaction.create(Deadline.create(), offers, netType, maxFee);
@@ -396,6 +445,7 @@ function assertTxPlanEconomicBounds(txPlan: L1TxPlan, bounds: L1SignIntentBounds
   if (!Number.isFinite(limitPrice) || limitPrice <= 0) {
     throw new Error('Security refusal: TRADE intent requires a positive limitPrice / slippage bound');
   }
+  const { num: limitNum, den: limitDen } = parsePositiveDecimalToRational(limitPrice);
   const reqBaseRaw =
     typeof bounds.requestedBaseAtomic === 'bigint'
       ? bounds.requestedBaseAtomic.toString()
@@ -528,14 +578,17 @@ function assertTxPlanEconomicBounds(txPlan: L1TxPlan, bounds: L1SignIntentBounds
           }
           totalSweepQuote += mAmt;
           totalSweepXpx += cost;
-          // Direct pair: both XPX and quote mosaic (wUSDT / wBNB) have 6 decimals, so quote/XPX = mAmt/cost
-          const legPrice = Number(mAmt) / Number(cost);
-          if (side === 'BUY' && legPrice > limitPrice * 1.005) {
+          // rc-13 (Astra M-07): Exact fixed-point BigInt rational price check against explicit user limitPrice!
+          // Direct pair: both XPX and quote mosaic (wUSDT / wBNB) have 6 decimals, so quote/XPX = mAmt/cost.
+          // Allow at most 1 atomic unit of integer quantization (NO hidden 0.5% worse-price allowance!).
+          if (side === 'BUY' && mAmt * limitDen > cost * limitNum + limitDen) {
+            const legPrice = Number(mAmt) / Number(cost);
             throw new Error(
               `Security refusal: BUY leg price (${legPrice}) exceeds user limitPrice (${limitPrice})`
             );
           }
-          if (side === 'SELL' && legPrice < limitPrice * 0.995) {
+          if (side === 'SELL' && (mAmt + BigInt(1)) * limitDen < cost * limitNum) {
+            const legPrice = Number(mAmt) / Number(cost);
             throw new Error(
               `Security refusal: SELL leg price (${legPrice}) is below user limitPrice (${limitPrice})`
             );
@@ -565,22 +618,33 @@ function assertTxPlanEconomicBounds(txPlan: L1TxPlan, bounds: L1SignIntentBounds
             `Security refusal: ADD_EXCHANGE_OFFER offerType (${addOfferType}) is side-flipped for ${side} order (expected ${expected1HopMakerOfferType})`
           );
         }
+        // rc-13 (Astra L-01): Enforce bounded canonical resting-order duration [1, 57600] blocks!
+        const parsedDur = parseBoundedOfferDuration(o.duration, 'ADD_EXCHANGE_OFFER duration');
+        if ((bounds as any).expectedDurationBlocks !== undefined && (bounds as any).expectedDurationBlocks !== null) {
+          const expDur = parseBoundedOfferDuration((bounds as any).expectedDurationBlocks, 'expectedDurationBlocks');
+          if (parsedDur !== expDur) {
+            throw new Error(
+              `Security refusal: ADD_EXCHANGE_OFFER duration (${parsedDur.toString()}) disagrees with user expectedDurationBlocks (${expDur.toString()})`
+            );
+          }
+        }
         const mAmt = BigInt(String(o.mosaicAmount || '0'));
         const cost = BigInt(String(o.cost || '0'));
         if (mAmt <= BigInt(0) || cost <= BigInt(0)) {
           throw new Error('Security refusal: ADD_EXCHANGE_OFFER leg has non-positive amount or cost');
         }
         totalAddXpx += cost;
-        const legPrice = Number(mAmt) / Number(cost);
-        // Allow 1% tolerance for whole-XPX ceiling rounding on tiny resting orders
-        const maxAllowed = limitPrice * 1.01;
-        const minAllowed = limitPrice * 0.99;
-        if (side === 'BUY' && legPrice > maxAllowed) {
+        // rc-13 (Astra M-07): Exact fixed-point BigInt rational limit check on resting offer (ZERO hidden 1% worse-price slack!).
+        // BUY resting offers floor quote so mAmt/cost <= limitPrice (except unavoidable 1-micro floor when cost*limit < 1).
+        // SELL resting offers ceil quote so mAmt/cost >= limitPrice strictly.
+        if (side === 'BUY' && mAmt > BigInt(1) && mAmt * limitDen > cost * limitNum) {
+          const legPrice = Number(mAmt) / Number(cost);
           throw new Error(
             `Security refusal: resting BUY offer price (${legPrice}) exceeds user limitPrice (${limitPrice})`
           );
         }
-        if (side === 'SELL' && legPrice < minAllowed) {
+        if (side === 'SELL' && mAmt * limitDen < cost * limitNum) {
+          const legPrice = Number(mAmt) / Number(cost);
           throw new Error(
             `Security refusal: resting SELL offer price (${legPrice}) is below user limitPrice (${limitPrice})`
           );
@@ -685,19 +749,21 @@ function assertTxPlanEconomicBounds(txPlan: L1TxPlan, bounds: L1SignIntentBounds
     if (decodedBaseBnb <= BigInt(0) || decodedQuoteUsdt <= BigInt(0)) {
       throw new Error('Security refusal: 2-hop swap decoded non-positive base or quote total');
     }
-    if (decodedBaseBnb > reqBaseBi + BigInt(10)) {
+    if (decodedBaseBnb > reqBaseBi) {
       throw new Error(
         `Security refusal: 2-hop signed BNB base (${decodedBaseBnb.toString()}) exceeds user requestedBaseAtomic (${reqBaseBi.toString()})`
       );
     }
 
-    const effectivePrice = Number(decodedQuoteUsdt) / Number(decodedBaseBnb);
-    if (side === 'BUY' && effectivePrice > limitPrice * 1.01) {
+    // rc-13 (Astra M-07): Exact fixed-point BigInt rational check on 2-hop effective price (at most 1 atomic quantization unit — NO hidden 1% slack!)
+    if (side === 'BUY' && decodedQuoteUsdt * limitDen > decodedBaseBnb * limitNum + limitDen) {
+      const effectivePrice = Number(decodedQuoteUsdt) / Number(decodedBaseBnb);
       throw new Error(
         `Security refusal: 2-hop BUY effective price (${effectivePrice}) exceeds user limitPrice (${limitPrice})`
       );
     }
-    if (side === 'SELL' && effectivePrice < limitPrice * 0.99) {
+    if (side === 'SELL' && (decodedQuoteUsdt + BigInt(1)) * limitDen < decodedBaseBnb * limitNum) {
+      const effectivePrice = Number(decodedQuoteUsdt) / Number(decodedBaseBnb);
       throw new Error(
         `Security refusal: 2-hop SELL effective price (${effectivePrice}) is below user limitPrice (${limitPrice})`
       );
@@ -728,12 +794,12 @@ function assertTxPlanEconomicBounds(txPlan: L1TxPlan, bounds: L1SignIntentBounds
     return;
   }
 
-  // Hunt #11 C-2 + Hunt #15 L-1: Enforce user-entered requestedBaseAtomic cap AND proportional/quoted UI fee ceiling on 1-hop trades!
+  // Hunt #11 C-2 + Hunt #15 L-1 + rc-13 (Astra M-07): Enforce STRICT user-entered requestedBaseAtomic cap (ZERO +0.5 XPX slack!)
   const totalSignedBase = totalSweepXpx + totalAddXpx;
   if (totalSignedBase <= BigInt(0)) {
     throw new Error('Security refusal: 1-hop TRADE plan signed zero base XPX');
   }
-  if (totalSignedBase > reqBaseBi + BigInt(500_000)) {
+  if (totalSignedBase > reqBaseBi) {
     throw new Error(
       `Security refusal: 1-hop signed base XPX (${totalSignedBase.toString()}) exceeds user requestedBaseAtomic (${reqBaseBi.toString()})`
     );
