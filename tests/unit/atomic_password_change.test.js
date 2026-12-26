@@ -366,3 +366,136 @@ test('7. rc-14.1 (Astra RC14 stale-wallet positive control): Stale tab rotates a
   assert.equal(state.remoteKeys[id]?.publicKey, 'B'.repeat(64));
   assert.deepEqual(state.contacts, latest.contacts, 'Newer Tab-B contacts MUST be preserved');
 });
+
+test('8. rc-15 (Hunt #27 L-27-1 exact PoC): getStoredRemoteKeyRecord NEVER falls back to stale in-memory remoteKeys when stored sw wallet omits remoteKeys', () => {
+  const vm = require('node:vm');
+  const harvPath = path.resolve(
+    __dirname,
+    '../../src/modules/services/submodule/delegatedHarvesting/views/ViewDelegatedHarvesting.vue'
+  );
+  const harvSrc = fs.readFileSync(harvPath, 'utf8');
+  const startIdx = harvSrc.indexOf('const getStoredRemoteKeyRecord = (');
+  const endIdx = harvSrc.indexOf('const saveEncryptedRemoteKey = (', startIdx);
+  assert.ok(startIdx > 0 && endIdx > startIdx, 'getStoredRemoteKeyRecord must exist in ViewDelegatedHarvesting.vue');
+  const jsBody = esbuild.transformSync(harvSrc.slice(startIdx, endIdx), {
+    loader: 'ts',
+    format: 'cjs',
+    target: 'es2020',
+  }).code;
+
+  const KEY = 'VC46DFR25R5EWJWR32E4TFOYC57VXFNPKAASJTLV';
+  const STALE = { algo: 'pass:scrypt-v2', encrypted: 'v2:aa:bb:cc', iv: 'dd' };
+  const store = {
+    // Authoritative sw wallet record exists, but has NO `remoteKeys` property (legacy / cleared shape)
+    sw: JSON.stringify([{ name: 'w1', networkName: 'Sirius Mainnet', accounts: [{}] }]),
+  };
+  const ctx = {
+    walletState: {
+      currentLoggedInWallet: {
+        name: 'w1',
+        networkName: 'Sirius Mainnet',
+        remoteKeys: { [KEY]: STALE },
+      },
+    },
+    localStorage: {
+      getItem: (k) => (k in store ? store[k] : null),
+      setItem: (k, v) => { store[k] = String(v); },
+      removeItem: (k) => { delete store[k]; },
+    },
+  };
+  const got = vm.runInNewContext(jsBody + `\ngetStoredRemoteKeyRecord(${JSON.stringify(KEY)});`, ctx);
+  assert.equal(got, null, 'Authoritative sw wallet omitting remoteKeys MUST return null (never stale in-memory key)');
+});
+
+test('9. rc-15 (Hunt #27 L-27-3): Password change scopes legacy remote-key migration strictly to storedWallet.accounts and dedupes dashed vs undashed keys', () => {
+  const vm = require('node:vm');
+  const jsBody = loadChangeWalletPasswdFromVue();
+  const keptAddr = 'XAAA-AAAA-AAAA-AAAA-AAAA-AAAA-AAAA-AAAA-AAAA-AAAA';
+  const keptAddrUndashed = keptAddr.replace(/-/g, '');
+  const removedAddr = 'XBBB' + 'B'.repeat(36);
+
+  const staleMemWallet = {
+    name: 'solo',
+    networkName: 'mainnet',
+    accounts: [
+      { name: 'Kept', address: keptAddr, publicKey: 'A'.repeat(64), algo: 'pass:scrypt-v2', encrypted: 'v2:old', iv: 'iv' },
+      // Removed in another tab, still present in stale memory!
+      { name: 'Removed', address: removedAddr, publicKey: 'D'.repeat(64), algo: 'pass:scrypt-v2', encrypted: 'v2:old2', iv: 'iv2' },
+    ],
+    remoteKeys: {},
+  };
+  const latestStoredWallet = {
+    name: 'solo',
+    networkName: 'mainnet',
+    accounts: [
+      { name: 'Kept', address: keptAddr, publicKey: 'A'.repeat(64), algo: 'pass:scrypt-v2', encrypted: 'v2:old', iv: 'iv' },
+    ],
+    remoteKeys: {
+      // Already unified under dashed address!
+      [keptAddr]: { algo: 'pass:scrypt-v2', encrypted: 'v2:rk-kept', iv: 'iv-k', publicKey: 'B'.repeat(64) },
+    },
+  };
+
+  const store = new Map([
+    ['sw', JSON.stringify([latestStoredWallet])],
+    // Duplicate legacy entry for keptAddr under undashed suffix -> MUST be deduped, NOT stored twice!
+    ['sirius_remote_key_' + keptAddrUndashed, JSON.stringify({ algo: 'pass:scrypt-v2', encrypted: 'v2:rk-kept', iv: 'iv-k', publicKey: 'B'.repeat(64) })],
+    // Legacy entry for account removed in another tab -> MUST NOT be adopted or deleted!
+    ['sirius_remote_key_' + removedAddr, JSON.stringify({ algo: 'pass:scrypt-v2', encrypted: 'v2:rk-removed', iv: 'iv-r', publicKey: 'F'.repeat(64) })],
+  ]);
+
+  const storage = {
+    getItem: (k) => (store.has(k) ? store.get(k) : null),
+    setItem: (k, v) => { store.set(k, String(v)); },
+    removeItem: (k) => { store.delete(k); },
+    get length() { return store.size; },
+    key: (i) => Array.from(store.keys())[i] ?? null,
+  };
+
+  const ctx = {
+    isRotatingPassword: { value: false },
+    walletState: { currentLoggedInWallet: staleMemWallet },
+    passwd: { value: 'old-password' },
+    walletPasswd: { value: 'new-password' },
+    localStorage: storage,
+    WalletUtils: {
+      createPassword: (x) => x,
+      decryptPrivateKey: () => 'C'.repeat(64),
+      encryptPrivateKeyV2: () => ({ algo: 'pass:scrypt-v2', encrypted: 'v2:rotated-acc', iv: 'new-iv' }),
+    },
+    ChainUtils: { isPrivateKeyValid: () => true },
+    AppState: { networkType: 184 },
+    NetworkType: { TEST_NET: 168 },
+    isKeystoreV2: (enc) => String(enc).startsWith('v2:'),
+    decryptPrivateKeyV2: () => 'E'.repeat(64),
+    encryptPrivateKeyV2: () => ({ algo: 'pass:scrypt-v2', encrypted: 'v2:rotated-rk', iv: 'new-rk-iv' }),
+    Crypto: { passwordToPrivateKey: () => {} },
+    WalletAlgorithm: { Pass_bip32: 0 },
+    Account: { createFromPrivateKey: () => ({ publicKey: 'B'.repeat(64) }) },
+    commitSingleAtomicRecord,
+    AtomicStorageCommitError,
+    err: { value: '' },
+    toast: { add: () => {} },
+    clearInput: () => {},
+    showSuccess: () => {},
+    logout: () => {},
+  };
+
+  vm.runInNewContext(jsBody + '\nchangeWalletPasswd();', ctx);
+  const rotated = JSON.parse(store.get('sw'))[0];
+  assert.deepEqual(
+    Object.keys(rotated.remoteKeys),
+    [keptAddr],
+    'Must dedupe dashed vs undashed legacy key AND never adopt removed stale-tab account key'
+  );
+  assert.equal(
+    store.has('sirius_remote_key_' + removedAddr),
+    true,
+    'Legacy key for account removed from storedWallet MUST NOT be deleted'
+  );
+  assert.equal(
+    store.has('sirius_remote_key_' + keptAddrUndashed),
+    false,
+    'Duplicate legacy key belonging to storedWallet SHOULD be cleaned up after commit'
+  );
+});

@@ -765,8 +765,9 @@ const getStoredRemoteKeyRecord = (
 ): { type: "encrypted"; data: EncryptedRemoteKeyData } | null => {
   if (!keyIdentifier) return null;
   try {
-    // rc-14.1: Read fresh authoritative `sw` from localStorage first (so keys saved in another tab are visible immediately),
-    // falling back to in-memory `activeWallet.remoteKeys` only if `sw` cannot be parsed.
+    // rc-14.1 + rc-15 (Hunt #27 L-27-1): Read fresh authoritative `sw` from localStorage first.
+    // Once the active wallet record is found in `sw`, treat its `remoteKeys` (or `{}` if omitted)
+    // as strictly authoritative — NEVER fall back to stale in-memory `activeWallet.remoteKeys`!
     const activeWallet = walletState.currentLoggedInWallet;
     let unifiedMap: Record<string, any> | undefined = activeWallet?.remoteKeys;
     if (activeWallet) {
@@ -778,8 +779,11 @@ const getStoredRemoteKeyRecord = (
             const storedWallet = parsedSw.find(
               (w: any) => w && w.name === activeWallet.name && w.networkName === activeWallet.networkName
             );
-            if (storedWallet && storedWallet.remoteKeys && typeof storedWallet.remoteKeys === "object") {
-              unifiedMap = storedWallet.remoteKeys;
+            if (storedWallet) {
+              unifiedMap =
+                storedWallet.remoteKeys && typeof storedWallet.remoteKeys === "object"
+                  ? storedWallet.remoteKeys
+                  : {};
             }
           }
         }
@@ -1069,20 +1073,24 @@ const onConfirmPasswordModal = async () => {
       const dec = decryptStoredRecord(record.data, pwd);
       if (dec && isValidForLinkedKey(dec)) {
         // Transparently upgrade legacy pass:bip32 remote key storage to salted scrypt-v2
+        let upgradeFailed = false;
         if (!isKeystoreV2(record.data.encrypted)) {
-          if (selectedAddress.value) saveEncryptedRemoteKey(selectedAddress.value, dec, pwd);
-          if (linkedRemotePubKey.value) saveEncryptedRemoteKey(linkedRemotePubKey.value, dec, pwd);
+          const okAddr = selectedAddress.value ? saveEncryptedRemoteKey(selectedAddress.value, dec, pwd) : true;
+          const okPub = linkedRemotePubKey.value ? saveEncryptedRemoteKey(linkedRemotePubKey.value, dec, pwd) : true;
+          upgradeFailed = !okAddr || !okPub;
         }
         unlockedPrivateKey.value = dec;
         remotePrivateKeyInput.value = dec;
         restoredPrivateKeyInput.value = dec;
         closePasswordModal();
         toast.add({
-          severity: "success",
-          summary: "Key Decrypted",
-          detail: "Remote private key successfully decrypted!",
+          severity: upgradeFailed ? "warn" : "success",
+          summary: upgradeFailed ? "Key Decrypted (Storage Upgrade Deferred)" : "Key Decrypted",
+          detail: upgradeFailed
+            ? "Remote key decrypted, but could not persist scrypt-v2 storage upgrade (storage busy/modified in another tab)."
+            : "Remote private key successfully decrypted!",
           group: "br-custom",
-          life: 3000,
+          life: upgradeFailed ? 5000 : 3000,
         });
       } else {
         passwordErr.value = "Decrypted key does not match the on-chain linked account.";
@@ -1136,8 +1144,17 @@ const onConfirmPasswordModal = async () => {
         const dec = decryptStoredRecord(record.data, pwd);
         if (dec && isValidForLinkedKey(dec)) {
           if (!isKeystoreV2(record.data.encrypted)) {
-            if (selectedAddress.value) saveEncryptedRemoteKey(selectedAddress.value, dec, pwd);
-            if (linkedRemotePubKey.value) saveEncryptedRemoteKey(linkedRemotePubKey.value, dec, pwd);
+            const okAddr = selectedAddress.value ? saveEncryptedRemoteKey(selectedAddress.value, dec, pwd) : true;
+            const okPub = linkedRemotePubKey.value ? saveEncryptedRemoteKey(linkedRemotePubKey.value, dec, pwd) : true;
+            if (!okAddr || !okPub) {
+              toast.add({
+                severity: "warn",
+                summary: "Storage Upgrade Deferred",
+                detail: "Remote key unlocked, but scrypt-v2 storage upgrade could not be saved (storage busy/modified in another tab).",
+                group: "br-custom",
+                life: 5000,
+              });
+            }
           }
           unlockedPrivateKey.value = dec;
           remotePrivateKeyInput.value = dec;
