@@ -82,6 +82,9 @@ class Reconstruct{
             let newWallet = new SimpleWallet(JSON_Wallets[i].name, JSON_Wallets[i].networkName, accounts);
             newWallet.contacts = contacts;
             newWallet.labels = labels;
+            if (JSON_Wallets[i].remoteKeys && typeof JSON_Wallets[i].remoteKeys === 'object') {
+                newWallet.remoteKeys = { ...JSON_Wallets[i].remoteKeys };
+            }
             wallets.push(newWallet);
         }
 

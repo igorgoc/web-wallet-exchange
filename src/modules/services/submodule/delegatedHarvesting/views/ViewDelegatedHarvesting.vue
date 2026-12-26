@@ -704,6 +704,8 @@ import {
   TransactionType,
 } from "tsjs-xpx-chain-sdk";
 import { copyToClipboard } from "@/util/functions";
+import { commitSingleAtomicRecord } from "@/util/atomicPasswordChange";
+import { SimpleWallets } from "@/models/simpleWallets";
 import {
   ValidatorDiscoveryService,
   type VerifiedValidator,
@@ -764,6 +766,21 @@ const getStoredRemoteKeyRecord = (
 ): { type: "encrypted"; data: EncryptedRemoteKeyData } | null => {
   if (!keyIdentifier) return null;
   try {
+    // rc-14 (Astra RC13-M-03): Read authoritative wallet-scoped encrypted remote key inside `sw` first
+    const activeWallet = walletState.currentLoggedInWallet;
+    const unifiedMap = activeWallet?.remoteKeys;
+    if (unifiedMap && typeof unifiedMap === "object") {
+      const normId = keyIdentifier.replace(/-/g, "").toUpperCase();
+      const rec =
+        unifiedMap[keyIdentifier] ||
+        unifiedMap[normId] ||
+        Object.entries(unifiedMap).find(([k]) => k.replace(/-/g, "").toUpperCase() === normId)?.[1];
+      if (rec && rec.encrypted && rec.iv) {
+        return { type: "encrypted", data: rec };
+      }
+    }
+
+    // Backwards-compatible fallback to legacy standalone `sirius_remote_key_*` entry (also purges plaintext leaks)
     const storageKey = "sirius_remote_key_" + keyIdentifier;
     const raw = localStorage.getItem(storageKey);
     if (!raw) return null;
@@ -795,13 +812,46 @@ const saveEncryptedRemoteKey = (
   passwordStr: string
 ): boolean => {
   if (!keyIdentifier || !privateKeyHex || !passwordStr) return false;
+  const activeWallet = walletState.currentLoggedInWallet;
   try {
     const encV2 = encryptPrivateKeyV2(passwordStr, privateKeyHex);
-    const payload: EncryptedRemoteKeyData = {
+    const derivedPub = Account.createFromPrivateKey(
+      privateKeyHex,
+      AppState.networkType || 168,
+      1
+    ).publicKey;
+    const payload: EncryptedRemoteKeyData & { publicKey?: string } = {
       algo: encV2.algo,
       encrypted: encV2.encrypted,
       iv: encV2.iv,
+      publicKey: derivedPub,
     };
+
+    // rc-14 (Astra RC13-M-03): Persist inside unified wallet record `sw` via single atomic write + readback!
+    if (activeWallet) {
+      const prevSwRaw = localStorage.getItem("sw");
+      const prevRemoteKeys = { ...(activeWallet.remoteKeys || {}) };
+      try {
+        activeWallet.remoteKeys = { ...prevRemoteKeys, [keyIdentifier]: payload };
+        const walletsInstance = new SimpleWallets();
+        const walletIndex = walletsInstance.wallets.findIndex(
+          (w) => w.name === activeWallet.name && w.networkName === activeWallet.networkName
+        );
+        if (walletIndex < 0) {
+          throw new Error("Active wallet not found in sw storage");
+        }
+        walletsInstance.wallets[walletIndex] = activeWallet.convertToSimpleWallet();
+        commitSingleAtomicRecord(localStorage, "sw", JSON.stringify(walletsInstance.wallets), prevSwRaw);
+        try {
+          localStorage.removeItem("sirius_remote_key_" + keyIdentifier);
+        } catch (_) {}
+        return true;
+      } catch (innerErr) {
+        activeWallet.remoteKeys = prevRemoteKeys;
+        throw innerErr;
+      }
+    }
+
     localStorage.setItem("sirius_remote_key_" + keyIdentifier, JSON.stringify(payload));
     return true;
   } catch (err) {

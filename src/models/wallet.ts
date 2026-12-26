@@ -4,7 +4,7 @@ import { OtherAccount } from './otherAccount';
 import { Address } from 'tsjs-xpx-chain-sdk';
 import { Helper } from '@/util/typeHelper';
 import {Label} from './label'
-import { SimpleWallet } from './simpleWallet';
+import { SimpleWallet, EncryptedRemoteKeyRecord } from './simpleWallet';
 import { SimpleAccount } from './simpleAccount';
 
 export class Wallet{
@@ -16,6 +16,7 @@ export class Wallet{
     contacts: AddressBook[] = [];
     isReady: boolean = false;
     labels: Label[] = [];
+    remoteKeys: Record<string, EncryptedRemoteKeyRecord> = {};
 
     constructor(name: string, networkName: string, accounts: WalletAccount[]){
         this.name = name;
@@ -156,6 +157,7 @@ export class Wallet{
         let newSimpleWallet = new SimpleWallet(this.name, this.networkName, simpleAccounts);
         newSimpleWallet.contacts = this.contacts;
         newSimpleWallet.labels = this.labels;
+        newSimpleWallet.remoteKeys = { ...(this.remoteKeys || {}) };
 
         return newSimpleWallet;
     }
