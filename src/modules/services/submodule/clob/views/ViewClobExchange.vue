@@ -4727,6 +4727,16 @@ onUnmounted(() => {
   outline-offset: 2px;
 }
 
+.clob-wrapper :is(.input-box, .mobile-input-stepper-box, .pair-search-box) input:focus,
+.clob-wrapper :is(.input-box, .mobile-input-stepper-box, .pair-search-box) input:focus-visible {
+  outline: none;
+}
+
+.pair-search-box:focus-within {
+  border-color: var(--dex-accent);
+  box-shadow: 0 0 0 1px var(--dex-accent);
+}
+
 /* Back to Wallet Navigation */
 .back-wallet-btn {
   display: inline-flex;
@@ -5339,6 +5349,7 @@ onUnmounted(() => {
 
 .mobile-input-stepper-box:focus-within {
   border-color: var(--dex-accent);
+  box-shadow: 0 0 0 1px var(--dex-accent);
 }
 
 .stepper-btn {
@@ -6284,6 +6295,7 @@ onUnmounted(() => {
 
 .input-box:focus-within {
   border-color: var(--dex-accent);
+  box-shadow: 0 0 0 1px var(--dex-accent);
 }
 
 .form-input {
