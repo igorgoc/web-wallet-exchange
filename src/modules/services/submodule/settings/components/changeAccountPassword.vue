@@ -266,12 +266,11 @@ const changeWalletPasswd = () => {
     return;
   }
 
-  // rc-14 (Astra RC13-M-03) + rc-14.1: Stage re-encryption of ALL wallet-scoped delegated-harvesting
-  // remote keys from authoritative `storedWallet.remoteKeys` AND any legacy `sirius_remote_key_*`
-  // entries belonging to this wallet's accounts, verify derived keypairs, and commit accounts +
-  // remoteKeys together in ONE single crash-safe atomic `localStorage.setItem('sw', ...)`!
+  // rc-14 (Astra RC13-M-03) + rc-14.1 + rc-15 (Hunt #27 L-27-3):
+  // Scope legacy `sirius_remote_key_*` migration strictly to authoritative `storedWallet.accounts`
+  // (never stale in-memory `wallet.accounts` which could still contain an account removed in another tab).
   const walletAccountIds = new Set<string>();
-  for (const acc of [...storedWallet.accounts, ...(wallet.accounts || [])]) {
+  for (const acc of storedWallet.accounts) {
     if (acc?.address) {
       walletAccountIds.add(String(acc.address).toUpperCase());
       walletAccountIds.add(String(acc.address).replace(/-/g, "").toUpperCase());
@@ -326,11 +325,13 @@ const changeWalletPasswd = () => {
       storedWallet.remoteKeys && typeof storedWallet.remoteKeys === "object"
         ? storedWallet.remoteKeys
         : {};
+    const stagedNormalizedIds = new Set<string>();
     for (const [keyId, record] of Object.entries(existingUnified)) {
       stagedRemoteKeysMap[keyId] = reEncryptRemoteRecord(record, `storedWallet.remoteKeys[${keyId}]`);
+      stagedNormalizedIds.add(keyId.replace(/-/g, "").toUpperCase());
     }
 
-    // 2. Migrate & re-encrypt any legacy standalone `sirius_remote_key_*` belonging to THIS wallet's accounts
+    // 2. Migrate & re-encrypt any legacy standalone `sirius_remote_key_*` belonging strictly to `storedWallet.accounts`
     for (let k = 0; k < localStorage.length; k++) {
       const storageKey = localStorage.key(k);
       if (!storageKey || !storageKey.startsWith("sirius_remote_key_")) continue;
@@ -340,7 +341,7 @@ const changeWalletPasswd = () => {
         continue;
       }
       legacyKeysToClean.push(storageKey);
-      if (stagedRemoteKeysMap[suffix]) continue;
+      if (stagedRemoteKeysMap[suffix] || stagedNormalizedIds.has(suffixNorm)) continue;
       const raw = localStorage.getItem(storageKey);
       if (!raw) continue;
       let parsed: any = null;
@@ -351,6 +352,7 @@ const changeWalletPasswd = () => {
       }
       if (!parsed || typeof parsed.encrypted !== "string" || typeof parsed.iv !== "string") continue;
       stagedRemoteKeysMap[suffix] = reEncryptRemoteRecord(parsed, storageKey);
+      stagedNormalizedIds.add(suffixNorm);
     }
   } catch (e: any) {
     isRotatingPassword.value = false;
