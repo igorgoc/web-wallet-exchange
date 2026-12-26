@@ -138,7 +138,7 @@
         <img
           src="@/assets/img/sirius-dex-horizontal.svg"
           class="header-brand-pill"
-          width="200"
+          width="168"
           height="36"
           alt="Sirius DEX — Native Sirius L1"
         />
@@ -4797,7 +4797,7 @@ onUnmounted(() => {
 }
 
 .header-brand-pill {
-  width: 200px;
+  width: 168px;
   height: 36px;
   display: block;
 }

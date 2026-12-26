@@ -6,7 +6,7 @@
       <router-link :to="{ name: 'Home' }" class="flex items-center select-none">
         <img
           src="@/assets/img/sirius-dex-horizontal.svg"
-          width="200"
+          width="168"
           height="36"
           class="h-9 w-auto"
           alt="Sirius DEX — Native Sirius L1"
