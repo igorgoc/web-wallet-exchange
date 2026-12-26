@@ -8,8 +8,37 @@ const SCRIPT_PATH = path.resolve(__dirname, '../../public/guardian-pause.js');
 const SCRIPT_SRC = fs.readFileSync(SCRIPT_PATH, 'utf8');
 const PINNED_TESTNET_VAULT = '0x1602f94cB0e3A989F2C6e3bAd99c2C85b21860f3';
 const GUARDIAN_ADDR = '0xC2be0F77ff7688437e276Ab52F91d830185E5B83';
+const VALID_BLOCK_HASH = '0x' + '55'.repeat(32);
 
-function createHarness({ fetchImpl, ethereumImpl }) {
+function makeCanonicalReceipt(txHash, to = PINNED_TESTNET_VAULT, status = '0x1', overrides = {}) {
+  return {
+    transactionHash: txHash,
+    to,
+    blockHash: VALID_BLOCK_HASH,
+    blockNumber: '0x100',
+    status,
+    ...overrides,
+  };
+}
+
+function makeRpcResponder({ chainIdHex = '0x61', pausedFn = () => false, receiptFn = () => null } = {}) {
+  return async (url, opts = {}) => {
+    const body = JSON.parse(opts.body);
+    if (body.method === 'eth_chainId') {
+      return { ok: true, status: 200, json: async () => ({ jsonrpc: '2.0', id: 1, result: chainIdHex }) };
+    }
+    if (body.method === 'eth_getTransactionReceipt') {
+      return { ok: true, status: 200, json: async () => ({ jsonrpc: '2.0', id: 1, result: receiptFn(url, body.params[0]) }) };
+    }
+    if (body.method === 'eth_call') {
+      const p = pausedFn(url);
+      return { ok: true, status: 200, json: async () => ({ jsonrpc: '2.0', id: 1, result: '0x' + '0'.repeat(63) + (p ? '1' : '0') }) };
+    }
+    throw new Error('unexpected rpc method: ' + body.method);
+  };
+}
+
+function createHarness({ fetchImpl, ethereumImpl, scriptOverride = null, initialNetwork = '97', initialVault = PINNED_TESTNET_VAULT }) {
   const makeEl = (id, initial = {}) => {
     const listeners = {};
     return {
@@ -32,8 +61,8 @@ function createHarness({ fetchImpl, ethereumImpl }) {
   };
 
   const els = {
-    networkSelect: makeEl('networkSelect', { value: '97' }),
-    vaultInput: makeEl('vaultInput', { value: PINNED_TESTNET_VAULT }),
+    networkSelect: makeEl('networkSelect', { value: initialNetwork }),
+    vaultInput: makeEl('vaultInput', { value: initialVault }),
     walletLabel: makeEl('walletLabel', { textContent: 'Not connected' }),
     vaultStatus: makeEl('vaultStatus', { textContent: 'Unknown' }),
     connectBtn: makeEl('connectBtn'),
@@ -52,7 +81,6 @@ function createHarness({ fetchImpl, ethereumImpl }) {
       if (id && typeof id === 'object') clearImmediate(id);
     },
     setTimeout: (fn, ms = 0) => {
-      // Keep confirmation polls instantaneous without firing 3.5s RPC abort timers immediately
       if (ms >= 3000) return 0;
       return setImmediate(fn);
     },
@@ -65,29 +93,27 @@ function createHarness({ fetchImpl, ethereumImpl }) {
     },
   };
   sandbox.globalThis = sandbox;
-  vm.runInNewContext(SCRIPT_SRC, sandbox, { filename: 'guardian-pause.js' });
+  vm.runInNewContext(scriptOverride || SCRIPT_SRC, sandbox, { filename: 'guardian-pause.js' });
   return { els };
 }
 
 test('1. Primary RPC blocked -> fails over to secondary RPC, reads ACTIVE, enables Pause for pinned vault', async () => {
   const fetchedUrls = [];
   const sentTxs = [];
+  const baseRpc = makeRpcResponder({ chainIdHex: '0x61', pausedFn: () => false });
   const { els } = createHarness({
-    fetchImpl: async (url) => {
+    fetchImpl: async (url, opts) => {
       fetchedUrls.push(String(url));
       if (String(url).includes('publicnode.com')) {
         throw new Error('Primary RPC blocked (simulated 503)');
       }
-      return {
-        ok: true,
-        status: 200,
-        json: async () => ({ jsonrpc: '2.0', id: 1, result: '0x' + '0'.repeat(64) }),
-      };
+      return baseRpc(url, opts);
     },
     ethereumImpl: {
       request: async ({ method, params }) => {
-        if (method === 'eth_requestAccounts') return [GUARDIAN_ADDR];
+        if (method === 'eth_requestAccounts' || method === 'eth_accounts') return [GUARDIAN_ADDR];
         if (method === 'eth_chainId') return '0x61';
+        if (method === 'eth_getTransactionReceipt') return null;
         if (method === 'eth_sendTransaction') {
           sentTxs.push(params[0]);
           return '0x' + 'ab'.repeat(32);
@@ -142,9 +168,9 @@ test('3. All public RPCs AND wallet eth_call fail -> FAILS OPEN with visible war
     },
     ethereumImpl: {
       request: async ({ method, params }) => {
-        if (method === 'eth_requestAccounts') return [GUARDIAN_ADDR];
+        if (method === 'eth_requestAccounts' || method === 'eth_accounts') return [GUARDIAN_ADDR];
         if (method === 'eth_chainId') return '0x61';
-        if (method === 'eth_call') throw new Error('Wallet RPC unreachable');
+        if (method === 'eth_call' || method === 'eth_getTransactionReceipt') throw new Error('Wallet RPC unreachable');
         if (method === 'eth_sendTransaction') {
           sentTxs.push(params[0]);
           return '0x' + 'cd'.repeat(32);
@@ -168,11 +194,7 @@ test('3. All public RPCs AND wallet eth_call fail -> FAILS OPEN with visible war
 test('4. Pinned vault enforcement: tampered vaultInput address is strictly refused', async () => {
   const sentTxs = [];
   const { els } = createHarness({
-    fetchImpl: async () => ({
-      ok: true,
-      status: 200,
-      json: async () => ({ jsonrpc: '2.0', id: 1, result: '0x' + '0'.repeat(64) }),
-    }),
+    fetchImpl: makeRpcResponder({ chainIdHex: '0x61', pausedFn: () => false }),
     ethereumImpl: {
       request: async ({ method, params }) => {
         if (method === 'eth_requestAccounts') return [GUARDIAN_ADDR];
@@ -187,7 +209,6 @@ test('4. Pinned vault enforcement: tampered vaultInput address is strictly refus
   });
 
   await els.connectBtn.trigger('click');
-  // Simulate attacker mutating DOM input value to a rogue contract
   els.vaultInput.value = '0x000000000000000000000000000000000000dEaD';
   await els.pauseBtn.trigger('click');
   assert.equal(sentTxs.length, 0, 'Must NEVER send pause() to an unpinned address');
@@ -196,11 +217,7 @@ test('4. Pinned vault enforcement: tampered vaultInput address is strictly refus
 
 test('5. rc-13 (Astra H-01): Corroborated PAUSED displays PAUSED badge while keeping pinned-vault Pause button ENABLED', async () => {
   const { els } = createHarness({
-    fetchImpl: async () => ({
-      ok: true,
-      status: 200,
-      json: async () => ({ jsonrpc: '2.0', id: 1, result: '0x' + '0'.repeat(63) + '1' }),
-    }),
+    fetchImpl: makeRpcResponder({ chainIdHex: '0x61', pausedFn: () => true }),
     ethereumImpl: {
       request: async ({ method }) => {
         if (method === 'eth_requestAccounts') return [GUARDIAN_ADDR];
@@ -222,8 +239,8 @@ test('6. rc-7: Wrong-chain wallet eth_call fallback MUST NOT falsely disable pau
     },
     ethereumImpl: {
       request: async ({ method }) => {
-        if (method === 'eth_chainId') return '0x1'; // Wrong chain (Ethereum Mainnet, not BSC 0x61!)
-        if (method === 'eth_call') return '0x' + '0'.repeat(63) + '1'; // Would falsely claim PAUSED if trusted!
+        if (method === 'eth_chainId') return '0x1';
+        if (method === 'eth_call') return '0x' + '0'.repeat(63) + '1';
         throw new Error('unexpected wallet call: ' + method);
       },
     },
@@ -237,11 +254,7 @@ test('7. rc-7: Missing BSC chain (4902) automatically calls wallet_addEthereumCh
   let activeChain = '0x1';
   let addedChain = null;
   const { els } = createHarness({
-    fetchImpl: async () => ({
-      ok: true,
-      status: 200,
-      json: async () => ({ jsonrpc: '2.0', id: 1, result: '0x' + '0'.repeat(64) }),
-    }),
+    fetchImpl: makeRpcResponder({ chainIdHex: '0x61', pausedFn: () => false }),
     ethereumImpl: {
       request: async ({ method, params }) => {
         if (method === 'eth_requestAccounts') return [GUARDIAN_ADDR];
@@ -267,35 +280,21 @@ test('7. rc-7: Missing BSC chain (4902) automatically calls wallet_addEthereumCh
   assert.equal(els.pauseBtn.disabled, false);
 });
 
-test('8. rc-13 (Astra H-01): Confirmed pause requires exact verified receipt (status=0x1, to=vault) + corroborated PAUSED and resets pauseInFlight', async () => {
+test('8. rc-14 (Astra H-01 / RC13-M-02): Confirmed pause requires corroborated canonical receipt + corroborated PAUSED and resets pauseInFlight', async () => {
   let paused = false;
   const txHash = '0x' + 'ab'.repeat(32);
   const { els } = createHarness({
-    fetchImpl: async (_url, opts) => {
-      const body = JSON.parse(opts.body);
-      if (body.method === 'eth_getTransactionReceipt') {
-        return {
-          ok: true,
-          status: 200,
-          json: async () => ({
-            jsonrpc: '2.0',
-            id: 1,
-            result: paused ? { transactionHash: txHash, to: PINNED_TESTNET_VAULT, status: '0x1' } : null,
-          }),
-        };
-      }
-      return {
-        ok: true,
-        status: 200,
-        json: async () => ({ jsonrpc: '2.0', id: 1, result: '0x' + '0'.repeat(63) + (paused ? '1' : '0') }),
-      };
-    },
+    fetchImpl: makeRpcResponder({
+      chainIdHex: '0x61',
+      pausedFn: () => paused,
+      receiptFn: (_u, h) => (paused ? makeCanonicalReceipt(h, PINNED_TESTNET_VAULT, '0x1') : null),
+    }),
     ethereumImpl: {
       request: async ({ method }) => {
         if (method === 'eth_requestAccounts' || method === 'eth_accounts') return [GUARDIAN_ADDR];
         if (method === 'eth_chainId') return '0x61';
         if (method === 'eth_getTransactionReceipt') {
-          return paused ? { transactionHash: txHash, to: PINNED_TESTNET_VAULT, status: '0x1' } : null;
+          return paused ? makeCanonicalReceipt(txHash, PINNED_TESTNET_VAULT, '0x1') : null;
         }
         if (method === 'eth_sendTransaction') {
           paused = true;
@@ -309,14 +308,12 @@ test('8. rc-13 (Astra H-01): Confirmed pause requires exact verified receipt (st
   await els.connectBtn.trigger('click');
   assert.equal(els.pauseBtn.disabled, false);
 
-  // Trigger pause and confirm exact receipt + corroborated PAUSED
   await els.pauseBtn.trigger('click');
   assert.equal(els.vaultStatus.textContent, 'PAUSED');
   assert.match(els.logBox.textContent, /CONFIRMED — VAULT IS PAUSED!/);
-  assert.match(els.logBox.textContent, /Receipt verified/);
-  assert.equal(els.pauseBtn.disabled, false, 'pauseInFlight resets and pinned-vault Pause remains available');
+  assert.match(els.logBox.textContent, /Corroborated receipt/);
+  assert.equal(els.pauseBtn.disabled, false);
 
-  // Simulate Timelock unpausing later -> refresh confirms ACTIVE cleanly
   paused = false;
   await els.refreshBtn.trigger('click');
   assert.equal(els.vaultStatus.textContent, 'ACTIVE');
@@ -325,21 +322,16 @@ test('8. rc-13 (Astra H-01): Confirmed pause requires exact verified receipt (st
 
 test('9. rc-8 (Hunt #16 L-2): One fast stale/malicious RPC claiming PAUSED cannot disable pauseBtn while honest RPCs say ACTIVE', async () => {
   const { els } = createHarness({
-    fetchImpl: async (url) => {
-      // First RPC responds immediately with stale PAUSED=1; other RPCs respond slightly later with ACTIVE=0
+    fetchImpl: async (url, opts) => {
+      const body = JSON.parse(opts.body);
+      if (body.method === 'eth_chainId') {
+        return { ok: true, status: 200, json: async () => ({ jsonrpc: '2.0', id: 1, result: '0x61' }) };
+      }
       if (String(url).includes('publicnode')) {
-        return {
-          ok: true,
-          status: 200,
-          json: async () => ({ jsonrpc: '2.0', id: 1, result: '0x' + '0'.repeat(63) + '1' }),
-        };
+        return { ok: true, status: 200, json: async () => ({ jsonrpc: '2.0', id: 1, result: '0x' + '0'.repeat(63) + '1' }) };
       }
       await new Promise((r) => setTimeout(r, 15));
-      return {
-        ok: true,
-        status: 200,
-        json: async () => ({ jsonrpc: '2.0', id: 1, result: '0x' + '0'.repeat(64) }),
-      };
+      return { ok: true, status: 200, json: async () => ({ jsonrpc: '2.0', id: 1, result: '0x' + '0'.repeat(64) }) };
     },
     ethereumImpl: {
       request: async ({ method }) => {
@@ -352,19 +344,16 @@ test('9. rc-8 (Hunt #16 L-2): One fast stale/malicious RPC claiming PAUSED canno
 
   await els.connectBtn.trigger('click');
   assert.equal(els.vaultStatus.textContent, 'ACTIVE', 'Any honest ACTIVE RPC must win over a single stale PAUSED RPC');
-  assert.equal(els.pauseBtn.disabled, false, 'pauseBtn must remain ENABLED when honest RPCs report ACTIVE');
+  assert.equal(els.pauseBtn.disabled, false);
 });
 
 test('10. rc-13 (Astra H-01): Post-broadcast timeout during RPC outage keeps Pause button ENABLED (fail-open) and points to BscScan', async () => {
   let rpcsHealthy = false;
+  const healthyRpc = makeRpcResponder({ chainIdHex: '0x61', pausedFn: () => false });
   const { els } = createHarness({
-    fetchImpl: async () => {
+    fetchImpl: async (url, opts) => {
       if (!rpcsHealthy) throw new Error('RPC timeout');
-      return {
-        ok: true,
-        status: 200,
-        json: async () => ({ jsonrpc: '2.0', id: 1, result: '0x' + '0'.repeat(64) }),
-      };
+      return healthyRpc(url, opts);
     },
     ethereumImpl: {
       request: async ({ method }) => {
@@ -378,13 +367,12 @@ test('10. rc-13 (Astra H-01): Post-broadcast timeout during RPC outage keeps Pau
   });
 
   await els.connectBtn.trigger('click');
-  assert.equal(els.pauseBtn.disabled, false, 'Fail-open allows initial pause broadcast');
+  assert.equal(els.pauseBtn.disabled, false);
 
   await els.pauseBtn.trigger('click');
   assert.equal(els.pauseBtn.disabled, false, 'Must remain ENABLED (fail-open) after timeout so Guardian can retry');
   assert.match(els.logBox.textContent, /Check BscScan/i);
 
-  // Explicit Refresh after RPC recovers confirms ACTIVE
   rpcsHealthy = true;
   await els.refreshBtn.trigger('click');
   assert.equal(els.vaultStatus.textContent, 'ACTIVE');
@@ -394,11 +382,7 @@ test('10. rc-13 (Astra H-01): Post-broadcast timeout during RPC outage keeps Pau
 test('11. rc-9 (Hunt #19 I-1): accountsChanged empty disables pauseBtn, reconnect re-checks ACTIVE and re-enables pauseBtn', async () => {
   const listeners = {};
   const { els } = createHarness({
-    fetchImpl: async () => ({
-      ok: true,
-      status: 200,
-      json: async () => ({ jsonrpc: '2.0', id: 1, result: '0x' + '0'.repeat(64) }),
-    }),
+    fetchImpl: makeRpcResponder({ chainIdHex: '0x61', pausedFn: () => false }),
     ethereumImpl: {
       request: async ({ method }) => {
         if (method === 'eth_requestAccounts' || method === 'eth_accounts') return [GUARDIAN_ADDR];
@@ -413,106 +397,61 @@ test('11. rc-9 (Hunt #19 I-1): accountsChanged empty disables pauseBtn, reconnec
   });
 
   await els.connectBtn.trigger('click');
-  assert.equal(els.pauseBtn.disabled, false, 'pauseBtn enabled after connect');
-  assert.equal(typeof listeners.accountsChanged, 'function');
+  assert.equal(els.pauseBtn.disabled, false);
 
-  // Disconnect account -> disables pauseBtn
   listeners.accountsChanged([]);
-  assert.equal(els.pauseBtn.disabled, true, 'Empty accountsChanged must disable pauseBtn');
+  assert.equal(els.pauseBtn.disabled, true);
 
-  // Reconnect account -> triggers readPausedState() and re-enables pauseBtn on ACTIVE
   listeners.accountsChanged([GUARDIAN_ADDR]);
   await new Promise((r) => setTimeout(r, 30));
   assert.equal(els.vaultStatus.textContent, 'ACTIVE');
-  assert.equal(els.pauseBtn.disabled, false, 'Reconnected account must re-enable pauseBtn when Vault is ACTIVE');
+  assert.equal(els.pauseBtn.disabled, false);
 });
 
 test('12. rc-13 (Astra H-01 exact PoC): Single stale PAUSED RPC while other RPCs & wallet eth_call fail MUST stay UNKNOWN (Fail-Open) and keep Pause ENABLED', async () => {
   const mainnetVault = '0x1111111111111111111111111111111111111111';
   const builtSrc = SCRIPT_SRC.replace("defaultVault: '',", `defaultVault: '${mainnetVault}',`);
-  const makeEl = (id, initial = {}) => {
-    const listeners = {};
-    return {
-      id,
-      value: initial.value ?? '',
-      textContent: initial.textContent ?? '',
-      className: initial.className ?? '',
-      disabled: initial.disabled ?? false,
-      href: initial.href ?? '',
-      addEventListener(ev, fn) {
-        listeners[ev] = listeners[ev] || [];
-        listeners[ev].push(fn);
-      },
-      async trigger(ev) {
-        for (const fn of listeners[ev] || []) await fn();
-      },
-    };
-  };
-  const els = {
-    networkSelect: makeEl('networkSelect', { value: '56' }),
-    vaultInput: makeEl('vaultInput', { value: mainnetVault }),
-    walletLabel: makeEl('walletLabel', { textContent: 'Not connected' }),
-    vaultStatus: makeEl('vaultStatus', { textContent: 'Unknown' }),
-    connectBtn: makeEl('connectBtn'),
-    pauseBtn: makeEl('pauseBtn', { disabled: true }),
-    refreshBtn: makeEl('refreshBtn'),
-    logBox: makeEl('logBox'),
-    bscscanBackupLink: makeEl('bscscanBackupLink'),
-  };
   const sentTxs = [];
-  const sandbox = {
-    console,
-    BigInt,
-    Promise,
-    AbortController: globalThis.AbortController,
-    clearTimeout: (id) => { if (id && typeof id === 'object') clearImmediate(id); },
-    setTimeout: (fn, ms = 0) => (ms >= 3000 ? 0 : setImmediate(fn)),
-    fetch: async (url) => {
+  const { els } = createHarness({
+    scriptOverride: builtSrc,
+    initialNetwork: '56',
+    initialVault: mainnetVault,
+    fetchImpl: async (url, opts) => {
       if (String(url).includes('dataseed.binance')) {
+        const body = JSON.parse(opts.body);
+        if (body.method === 'eth_chainId') return { ok: true, status: 200, json: async () => ({ jsonrpc: '2.0', id: 1, result: '0x38' }) };
         return { ok: true, status: 200, json: async () => ({ jsonrpc: '2.0', id: 1, result: '0x1' }) };
       }
       throw new Error('RPC unreachable');
     },
-    document: { getElementById: (id) => els[id] || null },
-    window: {
-      ethereum: {
-        request: async ({ method, params }) => {
-          if (method === 'eth_requestAccounts' || method === 'eth_accounts') return [GUARDIAN_ADDR];
-          if (method === 'eth_chainId') return '0x38';
-          if (method === 'eth_sendTransaction') {
-            sentTxs.push(params[0]);
-            return '0x' + 'fa'.repeat(32);
-          }
-          throw new Error('wallet RPC unavailable');
-        },
+    ethereumImpl: {
+      request: async ({ method, params }) => {
+        if (method === 'eth_requestAccounts' || method === 'eth_accounts') return [GUARDIAN_ADDR];
+        if (method === 'eth_chainId') return '0x38';
+        if (method === 'eth_sendTransaction') {
+          sentTxs.push(params[0]);
+          return '0x' + 'fa'.repeat(32);
+        }
+        throw new Error('wallet RPC unavailable');
       },
     },
-  };
-  sandbox.globalThis = sandbox;
-  vm.runInNewContext(builtSrc, sandbox, { filename: 'guardian-pause-mainnet-poc.js' });
+  });
 
   await els.connectBtn.trigger('click');
-  assert.notEqual(els.vaultStatus.textContent, 'PAUSED', 'Uncorroborated singleton PAUSED must NOT display PAUSED');
+  assert.notEqual(els.vaultStatus.textContent, 'PAUSED');
   assert.match(els.vaultStatus.textContent, /Uncorroborated PAUSED|Fail-Open/i);
-  assert.equal(els.pauseBtn.disabled, false, 'Emergency Pause button MUST stay enabled under singleton stale PAUSED');
+  assert.equal(els.pauseBtn.disabled, false);
 
   await els.pauseBtn.trigger('click');
-  assert.equal(sentTxs.length, 1, 'Guardian must still be able to broadcast pause()');
+  assert.equal(sentTxs.length, 1);
   assert.equal(sentTxs[0].to, mainnetVault);
   assert.equal(sentTxs[0].data, '0x8456cb59');
 });
 
-test('13. rc-13 (Astra H-01 receipt guard): Refuses CONFIRMED without verified receipt and surfaces on-chain REVERT (status 0x0)', async () => {
-  // 13a. Public RPCs say PAUSED=1, but eth_getTransactionReceipt returns null -> MUST NOT declare CONFIRMED!
+test('13. rc-14 (Astra H-01 / RC13-M-02): Refuses CONFIRMED without receipt and clearly separates REVERTED (status 0x0) from ALREADY PAUSED', async () => {
   const txHashNoRec = '0x' + '12'.repeat(32);
   const h1 = createHarness({
-    fetchImpl: async (_url, opts) => {
-      const body = JSON.parse(opts.body);
-      if (body.method === 'eth_getTransactionReceipt') {
-        return { ok: true, status: 200, json: async () => ({ jsonrpc: '2.0', id: 1, result: null }) };
-      }
-      return { ok: true, status: 200, json: async () => ({ jsonrpc: '2.0', id: 1, result: '0x' + '0'.repeat(63) + '1' }) };
-    },
+    fetchImpl: makeRpcResponder({ chainIdHex: '0x61', pausedFn: () => true, receiptFn: () => null }),
     ethereumImpl: {
       request: async ({ method }) => {
         if (method === 'eth_requestAccounts' || method === 'eth_accounts') return [GUARDIAN_ADDR];
@@ -525,34 +464,18 @@ test('13. rc-13 (Astra H-01 receipt guard): Refuses CONFIRMED without verified r
   });
   await h1.els.connectBtn.trigger('click');
   await h1.els.pauseBtn.trigger('click');
-  assert.doesNotMatch(h1.els.logBox.textContent, /CONFIRMED — VAULT IS PAUSED!/, 'Must NEVER declare CONFIRMED without verified tx receipt');
+  assert.doesNotMatch(h1.els.logBox.textContent, /CONFIRMED — VAULT IS PAUSED!/);
   assert.equal(h1.els.pauseBtn.disabled, false);
 
-  // 13b. Receipt returns status=0x0 (reverted) -> clearly logs REVERTED and keeps Pause enabled
   const txHashRev = '0x' + '34'.repeat(32);
+  const revRec = makeCanonicalReceipt(txHashRev, PINNED_TESTNET_VAULT, '0x0');
   const h2 = createHarness({
-    fetchImpl: async (_url, opts) => {
-      const body = JSON.parse(opts.body);
-      if (body.method === 'eth_getTransactionReceipt') {
-        return {
-          ok: true,
-          status: 200,
-          json: async () => ({
-            jsonrpc: '2.0',
-            id: 1,
-            result: { transactionHash: txHashRev, to: PINNED_TESTNET_VAULT, status: '0x0' },
-          }),
-        };
-      }
-      return { ok: true, status: 200, json: async () => ({ jsonrpc: '2.0', id: 1, result: '0x' + '0'.repeat(64) }) };
-    },
+    fetchImpl: makeRpcResponder({ chainIdHex: '0x61', pausedFn: () => false, receiptFn: () => revRec }),
     ethereumImpl: {
       request: async ({ method }) => {
         if (method === 'eth_requestAccounts' || method === 'eth_accounts') return [GUARDIAN_ADDR];
         if (method === 'eth_chainId') return '0x61';
-        if (method === 'eth_getTransactionReceipt') {
-          return { transactionHash: txHashRev, to: PINNED_TESTNET_VAULT, status: '0x0' };
-        }
+        if (method === 'eth_getTransactionReceipt') return revRec;
         if (method === 'eth_sendTransaction') return txHashRev;
         throw new Error('unexpected: ' + method);
       },
@@ -561,5 +484,185 @@ test('13. rc-13 (Astra H-01 receipt guard): Refuses CONFIRMED without verified r
   await h2.els.connectBtn.trigger('click');
   await h2.els.pauseBtn.trigger('click');
   assert.match(h2.els.logBox.textContent, /REVERTED on-chain/i);
+  assert.match(h2.els.logBox.textContent, /STILL ACTIVE/i);
   assert.equal(h2.els.pauseBtn.disabled, false);
+});
+
+test('14. rc-14 (Astra RC13-M-02 exact PoC): Receipt missing transactionHash & to ({status: 0x1}) MUST NOT display CONFIRMED', async () => {
+  const mainnetVault = '0x1111111111111111111111111111111111111111';
+  const builtSrc = SCRIPT_SRC.replace("defaultVault: '',", `defaultVault: '${mainnetVault}',`);
+  const txHash = '0x' + 'aa'.repeat(32);
+  const { els } = createHarness({
+    scriptOverride: builtSrc,
+    initialNetwork: '56',
+    initialVault: mainnetVault,
+    fetchImpl: makeRpcResponder({
+      chainIdHex: '0x38',
+      pausedFn: () => true,
+      receiptFn: () => ({ status: '0x1' }), // Missing transactionHash, to, blockHash, blockNumber!
+    }),
+    ethereumImpl: {
+      request: async ({ method }) => {
+        if (method === 'eth_requestAccounts' || method === 'eth_accounts') return [GUARDIAN_ADDR];
+        if (method === 'eth_chainId') return '0x38';
+        if (method === 'eth_sendTransaction') return txHash;
+        if (method === 'eth_getTransactionReceipt') return { status: '0x1' };
+        throw new Error('unexpected: ' + method);
+      },
+    },
+  });
+
+  await els.connectBtn.trigger('click');
+  await els.pauseBtn.trigger('click');
+  assert.doesNotMatch(els.logBox.textContent, /CONFIRMED/, 'Incomplete receipt missing txHash/to MUST NEVER emit CONFIRMED');
+  assert.equal(els.pauseBtn.disabled, false);
+});
+
+test('15. rc-14 (Astra RC13-M-02): Rejects mismatched hash, mismatched target, zero blockHash, zero blockNumber, and wrong-chain public RPCs', async () => {
+  const txHash = '0x' + 'bb'.repeat(32);
+  const badReceipts = [
+    makeCanonicalReceipt('0x' + 'ff'.repeat(32), PINNED_TESTNET_VAULT, '0x1'), // mismatched hash
+    makeCanonicalReceipt(txHash, PINNED_TESTNET_VAULT, '0x1', { blockHash: '0x' + '00'.repeat(32) }), // zero blockHash
+    makeCanonicalReceipt(txHash, PINNED_TESTNET_VAULT, '0x1', { blockNumber: '0x0' }), // zero blockNumber
+    makeCanonicalReceipt(txHash, '', '0x1'), // missing to
+  ];
+  for (const badRec of badReceipts) {
+    const h = createHarness({
+      fetchImpl: makeRpcResponder({ chainIdHex: '0x61', pausedFn: () => true, receiptFn: () => badRec }),
+      ethereumImpl: {
+        request: async ({ method }) => {
+          if (method === 'eth_requestAccounts' || method === 'eth_accounts') return [GUARDIAN_ADDR];
+          if (method === 'eth_chainId') return '0x61';
+          if (method === 'eth_sendTransaction') return txHash;
+          if (method === 'eth_getTransactionReceipt') return badRec;
+          throw new Error('unexpected: ' + method);
+        },
+      },
+    });
+    await h.els.connectBtn.trigger('click');
+    await h.els.pauseBtn.trigger('click');
+    assert.doesNotMatch(h.els.logBox.textContent, /CONFIRMED — VAULT IS PAUSED!/, 'Malformed/mismatched receipt must never confirm');
+    assert.equal(h.els.pauseBtn.disabled, false);
+  }
+
+  // Target mismatch MUST warn loudly and never confirm
+  const wrongTarget = makeCanonicalReceipt(txHash, '0x000000000000000000000000000000000000dEaD', '0x1');
+  const hTarget = createHarness({
+    fetchImpl: makeRpcResponder({ chainIdHex: '0x61', pausedFn: () => true, receiptFn: () => wrongTarget }),
+    ethereumImpl: {
+      request: async ({ method }) => {
+        if (method === 'eth_requestAccounts' || method === 'eth_accounts') return [GUARDIAN_ADDR];
+        if (method === 'eth_chainId') return '0x61';
+        if (method === 'eth_sendTransaction') return txHash;
+        if (method === 'eth_getTransactionReceipt') return wrongTarget;
+        throw new Error('unexpected: ' + method);
+      },
+    },
+  });
+  await hTarget.els.connectBtn.trigger('click');
+  await hTarget.els.pauseBtn.trigger('click');
+  assert.match(hTarget.els.logBox.textContent, /does NOT match pinned Vault/i);
+  assert.doesNotMatch(hTarget.els.logBox.textContent, /CONFIRMED/);
+
+  // Public RPCs serving WRONG chainId (0x1 instead of 0x61) MUST be rejected for both paused() and receipts!
+  const validRec = makeCanonicalReceipt(txHash, PINNED_TESTNET_VAULT, '0x1');
+  const hWrongChain = createHarness({
+    fetchImpl: makeRpcResponder({ chainIdHex: '0x1', pausedFn: () => true, receiptFn: () => validRec }),
+    ethereumImpl: {
+      request: async ({ method }) => {
+        if (method === 'eth_requestAccounts' || method === 'eth_accounts') return [GUARDIAN_ADDR];
+        if (method === 'eth_chainId') return '0x61';
+        if (method === 'eth_call') throw new Error('wallet eth_call offline');
+        if (method === 'eth_sendTransaction') return txHash;
+        if (method === 'eth_getTransactionReceipt') return validRec; // Only 1 source (wallet); wrong-chain public RPCs rejected!
+        throw new Error('unexpected: ' + method);
+      },
+    },
+  });
+  await hWrongChain.els.connectBtn.trigger('click');
+  assert.match(hWrongChain.els.vaultStatus.textContent, /Fail-Open/i, 'Wrong-chain public RPCs must be rejected');
+  await hWrongChain.els.pauseBtn.trigger('click');
+  assert.doesNotMatch(hWrongChain.els.logBox.textContent, /CONFIRMED/, 'Single-source wallet receipt without chain-verified public corroboration must NOT confirm');
+  assert.match(hWrongChain.els.logBox.textContent, /uncorroborated/i);
+});
+
+test('16. rc-14 (Astra RC13-M-02): Corroborated valid receipt with ACTIVE paused() state does NOT confirm, and mid-flight UI network switch stays bound to captured network/vault', async () => {
+  const txHash = '0x' + 'cc'.repeat(32);
+  const validRec = makeCanonicalReceipt(txHash, PINNED_TESTNET_VAULT, '0x1');
+
+  // 16a. Corroborated receipt=0x1, but paused() stays false (ACTIVE) -> MUST NOT declare CONFIRMED!
+  const hActive = createHarness({
+    fetchImpl: makeRpcResponder({ chainIdHex: '0x61', pausedFn: () => false, receiptFn: () => validRec }),
+    ethereumImpl: {
+      request: async ({ method }) => {
+        if (method === 'eth_requestAccounts' || method === 'eth_accounts') return [GUARDIAN_ADDR];
+        if (method === 'eth_chainId') return '0x61';
+        if (method === 'eth_sendTransaction') return txHash;
+        if (method === 'eth_getTransactionReceipt') return validRec;
+        throw new Error('unexpected: ' + method);
+      },
+    },
+  });
+  await hActive.els.connectBtn.trigger('click');
+  await hActive.els.pauseBtn.trigger('click');
+  assert.doesNotMatch(hActive.els.logBox.textContent, /CONFIRMED — VAULT IS PAUSED!/);
+  assert.match(hActive.els.logBox.textContent, /paused\(\) read .* timed out/i);
+  assert.equal(hActive.els.pauseBtn.disabled, false);
+
+  // 16b. UI networkSelect changes from Testnet ('97') -> Mainnet ('56') mid-flight during confirmation!
+  let paused97 = false;
+  let switchedDuringPoll = false;
+  const mainnetVault = '0x2222222222222222222222222222222222222222';
+  const builtSrc = SCRIPT_SRC.replace("defaultVault: '',", `defaultVault: '${mainnetVault}',`);
+  const hSwitch = createHarness({
+    scriptOverride: builtSrc,
+    initialNetwork: '97',
+    initialVault: PINNED_TESTNET_VAULT,
+    fetchImpl: async (url, opts) => {
+      const body = JSON.parse(opts.body);
+      const isTestnetRpc = String(url).includes('testnet') || String(url).includes('prebsc');
+      if (body.method === 'eth_chainId') {
+        return { ok: true, status: 200, json: async () => ({ jsonrpc: '2.0', id: 1, result: isTestnetRpc ? '0x61' : '0x38' }) };
+      }
+      if (body.method === 'eth_getTransactionReceipt') {
+        if (isTestnetRpc && paused97) {
+          return { ok: true, status: 200, json: async () => ({ jsonrpc: '2.0', id: 1, result: validRec }) };
+        }
+        return { ok: true, status: 200, json: async () => ({ jsonrpc: '2.0', id: 1, result: null }) };
+      }
+      if (body.method === 'eth_call') {
+        // Testnet vault is PAUSED, Mainnet vault is ACTIVE!
+        const val = isTestnetRpc ? paused97 : false;
+        return { ok: true, status: 200, json: async () => ({ jsonrpc: '2.0', id: 1, result: '0x' + '0'.repeat(63) + (val ? '1' : '0') }) };
+      }
+      throw new Error('unexpected rpc: ' + body.method);
+    },
+    ethereumImpl: {
+      request: async ({ method }) => {
+        if (method === 'eth_requestAccounts' || method === 'eth_accounts') return [GUARDIAN_ADDR];
+        if (method === 'eth_chainId') return '0x61';
+        if (method === 'eth_sendTransaction') {
+          paused97 = true;
+          // Simulate user switching UI dropdown to BSC Mainnet immediately after broadcast!
+          setImmediate(() => {
+            if (!switchedDuringPoll) {
+              switchedDuringPoll = true;
+              hSwitch.els.networkSelect.value = '56';
+              hSwitch.els.networkSelect.trigger('change');
+            }
+          });
+          return txHash;
+        }
+        if (method === 'eth_getTransactionReceipt') return paused97 ? validRec : null;
+        throw new Error('unexpected wallet: ' + method);
+      },
+    },
+  });
+  await hSwitch.els.connectBtn.trigger('click');
+  await hSwitch.els.pauseBtn.trigger('click');
+  assert.match(hSwitch.els.logBox.textContent, /CONFIRMED — VAULT IS PAUSED!/);
+  assert.match(hSwitch.els.logBox.textContent, /UI network selector changed mid-confirmation/i);
+  assert.match(hSwitch.els.logBox.textContent, new RegExp(PINNED_TESTNET_VAULT, 'i'));
+  // Mainnet status badge MUST NOT be overwritten to PAUSED by the Testnet confirmation!
+  assert.notEqual(hSwitch.els.vaultStatus.textContent, 'PAUSED');
 });

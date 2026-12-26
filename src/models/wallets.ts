@@ -203,6 +203,9 @@ class Reconstruct{
             newWallet.others = otherAccounts;
             newWallet.contacts = contacts;
             newWallet.labels = labels;
+            if (JSON_Wallets[i].remoteKeys && typeof JSON_Wallets[i].remoteKeys === 'object') {
+                newWallet.remoteKeys = { ...JSON_Wallets[i].remoteKeys };
+            }
             wallets.push(newWallet);
         }
 
@@ -256,6 +259,9 @@ class Reconstruct{
             newWallet.others = otherAccounts;
             newWallet.contacts = contacts;
             newWallet.labels = labels;
+            if (JSON_Wallets[i].remoteKeys && typeof JSON_Wallets[i].remoteKeys === 'object') {
+                newWallet.remoteKeys = { ...JSON_Wallets[i].remoteKeys };
+            }
             wallets.push(newWallet);
         }
 
