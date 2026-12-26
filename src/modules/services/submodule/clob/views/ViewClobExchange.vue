@@ -135,8 +135,13 @@
 
       <!-- Center Brand Badge (Desktop) -->
       <div class="header-brand-badge mobile-hide">
-        <img src="@/assets/img/sirius-dex-icon.svg" class="header-brand-icon" alt="Sirius DEX" />
-        <span class="header-brand-text">SIRIUS DEX</span>
+        <img
+          src="@/assets/img/sirius-dex-horizontal.svg"
+          class="header-brand-pill"
+          width="200"
+          height="36"
+          alt="Sirius DEX — Native Sirius L1"
+        />
       </div>
 
       <div class="header-right">
@@ -4783,28 +4788,18 @@ onUnmounted(() => {
   transform: translate(-50%, -50%);
   display: inline-flex;
   align-items: center;
-  gap: 10px;
-  padding: 6px 16px;
-  border-radius: var(--dex-radius);
-  background: var(--dex-raised);
-  border: 1px solid var(--dex-divider);
+  padding: 0;
+  background: transparent;
+  border: none;
   pointer-events: none;
   user-select: none;
   z-index: 2;
 }
 
-.header-brand-icon {
-  height: 28px;
-  width: auto;
+.header-brand-pill {
+  width: 200px;
+  height: 36px;
   display: block;
-}
-
-.header-brand-text {
-  font-size: 16px;
-  font-weight: 700;
-  letter-spacing: 0.08em;
-  color: var(--dex-text);
-  white-space: nowrap;
 }
 
 @media (max-width: 1400px) {

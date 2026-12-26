@@ -1,9 +1,6 @@
-<?xml version="1.0" encoding="UTF-8"?>
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="74 -223 68 78" fill="none">
-  <g transform="scale(1 -1)" stroke="none">
-    <path d="M 92.603,214.563 L 113.3,190.839 L 77.871,169.535 L 75.75,206.899 L 92.603,214.563 Z" fill="#0049e3"/>
-    <path d="M 106.222,220.752 L 133.227,202.237 L 124.203,195.664 L 104.362,219.906 L 106.222,220.752 Z" fill="#64abff"/>
-    <path d="M 137.77,192.395 L 140.482,173.223 L 130.595,186.166 L 137.77,192.395 Z" fill="#44fff1"/>
-    <path d="M 122.503,178.401 L 135.485,161.062 L 112.851,147 L 98.332,156.296 L 122.503,178.401 Z" fill="#44fff1"/>
-  </g>
+<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64" role="img" aria-label="Sirius DEX">
+  <title>Sirius DEX</title>
+  <rect width="64" height="64" rx="13" fill="#0B1220"/>
+  <path d="M32 5 41 25 34 29 26 21Z M59 32 39 41 35 34 43 26Z" fill="#38BDF8"/>
+  <path d="M32 59 23 39 30 35 38 43Z M5 32 25 23 29 30 21 38Z" fill="#22D3EE"/>
 </svg>

@@ -13,14 +13,15 @@
       class="fixed inset-y-0 left-0 z-30 w-64 flex flex-col justify-between overflow-y-auto transition duration-300 transform bg-navy-primary rounded-r-xl lg:translate-x-0 lg:static lg:inset-0"
     >
       <div class="w-full">
-        <div class="flex justify-center py-6" @click="isOpen=false">
-          <router-link :to="{ name: 'ViewDashboard' }" class="flex items-center gap-2.5 select-none">
+        <div class="flex justify-center py-6 px-3" @click="isOpen=false">
+          <router-link :to="{ name: 'ViewDashboard' }" class="flex items-center select-none">
             <img
-              src="@/assets/img/sirius-dex-icon.svg"
-              class="h-8 w-auto"
-              alt="Sirius DEX"
+              src="@/assets/img/sirius-dex-horizontal.svg"
+              width="200"
+              height="36"
+              class="h-9 w-auto"
+              alt="Sirius DEX — Native Sirius L1"
             />
-            <span class="text-white font-bold tracking-wider text-base uppercase">SIRIUS DEX</span>
           </router-link>
         </div>
         <!-- <div class="text-white text-xs ml-6 font-semibold">CREATE NEW</div> -->

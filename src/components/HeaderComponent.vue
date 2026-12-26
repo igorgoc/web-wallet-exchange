@@ -3,9 +3,14 @@
     <div
       class="container mx-auto px-8 flex bg-gold-100 items-center justify-between h-12 pt-8"
     >
-      <router-link :to="{ name: 'Home' }" class="flex items-center gap-2.5 select-none">
-        <img src="@/assets/img/sirius-dex-icon.svg" class="h-8 w-auto" alt="Sirius DEX" />
-        <span class="text-white font-bold tracking-wider text-base uppercase">SIRIUS DEX</span>
+      <router-link :to="{ name: 'Home' }" class="flex items-center select-none">
+        <img
+          src="@/assets/img/sirius-dex-horizontal.svg"
+          width="200"
+          height="36"
+          class="h-9 w-auto"
+          alt="Sirius DEX — Native Sirius L1"
+        />
       </router-link>
       <div class="flex">
         <div class="w-20">
@@ -41,7 +46,7 @@
     />
 
     <router-link :to="{ name: 'ViewDashboard' }" class="lg:hidden flex items-center gap-2 select-none">
-      <img src="@/assets/img/sirius-dex-icon.svg" class="h-6 w-auto" alt="Sirius DEX" />
+      <img src="@/assets/img/sirius-dex-icon.svg" width="24" height="24" class="h-6 w-6" alt="Sirius DEX" />
       <span class="text-slate-900 font-bold tracking-wider text-sm uppercase">SIRIUS DEX</span>
     </router-link>
 
