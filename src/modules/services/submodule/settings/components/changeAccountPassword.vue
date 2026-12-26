@@ -120,7 +120,6 @@ import {
   AtomicStorageCommitError,
   commitSingleAtomicRecord,
 } from "@/util/atomicPasswordChange";
-import { SimpleWallets } from "@/models/simpleWallets";
 import type { EncryptedRemoteKeyRecord } from "@/models/simpleWallet";
 
 const { t } = useI18n();
@@ -198,13 +197,51 @@ const changeWalletPasswd = () => {
   const newPasswordStr = walletPasswd.value;
   const prevSwRaw = localStorage.getItem("sw");
 
-  // rc-10 (Hunt #20 F-1): Stage ALL account re-encryptions in memory BEFORE mutating any account so a failure
-  // on account i can NEVER leave a mixed-password wallet in memory or localStorage!
+  // rc-14.1 (Astra RC14 stale-wallet): Parse the AUTHORITATIVE latest wallet record directly
+  // from localStorage.sw BEFORE staging so stale in-memory walletState can NEVER overwrite
+  // accounts, remoteKeys, contacts, or labels added/updated in another browser tab!
+  let storedWallets: any[];
+  let walletIndex = -1;
+  let storedWallet: any = null;
+  try {
+    if (!prevSwRaw) {
+      throw new Error("Wallet storage (sw) is missing; password was NOT changed.");
+    }
+    const parsedSw = JSON.parse(prevSwRaw);
+    if (!Array.isArray(parsedSw)) {
+      throw new Error("Wallet storage (sw) is malformed; password was NOT changed.");
+    }
+    storedWallets = parsedSw;
+    walletIndex = storedWallets.findIndex(
+      (w: any) => w && w.name === wallet.name && w.networkName === wallet.networkName
+    );
+    if (walletIndex < 0) {
+      throw new Error("Active wallet record not found in localStorage; password was NOT changed.");
+    }
+    storedWallet = storedWallets[walletIndex];
+    if (!Array.isArray(storedWallet.accounts)) {
+      throw new Error("Stored wallet accounts record is malformed; password was NOT changed.");
+    }
+  } catch (e: any) {
+    isRotatingPassword.value = false;
+    err.value = e?.message || "Failed to read authoritative wallet storage; password was NOT changed.";
+    toast.add({
+      severity: "error",
+      summary: "Password Change Aborted",
+      detail: err.value,
+      group: "br",
+      life: 6000,
+    });
+    return;
+  }
+
+  // rc-10 (Hunt #20 F-1) + rc-14.1: Stage ALL account re-encryptions from authoritative
+  // `storedWallet.accounts` in memory BEFORE modifying storage or in-memory wallet state!
   const stagedAccounts: Array<{ algo: string; encrypted: string; iv: string }> = [];
   try {
     const passwordInstance = WalletUtils.createPassword(oldPasswordStr);
-    for (let i = 0; i < wallet.accounts.length; i++) {
-      const currentAccount = wallet.accounts[i];
+    for (let i = 0; i < storedWallet.accounts.length; i++) {
+      const currentAccount = storedWallet.accounts[i];
       const walletPrivateKey = WalletUtils.decryptPrivateKey(
         passwordInstance,
         currentAccount.encrypted,
@@ -229,12 +266,12 @@ const changeWalletPasswd = () => {
     return;
   }
 
-  // rc-14 (Astra RC13-M-03): Stage re-encryption of ALL wallet-scoped delegated-harvesting remote keys
-  // (from BOTH unified `wallet.remoteKeys` AND any legacy `sirius_remote_key_*` entries belonging to
-  // THIS wallet's accounts), verify derived keypairs, and embed them into `wallet.remoteKeys` so
-  // accounts + remote keys commit together in ONE single crash-safe atomic `localStorage.setItem('sw', ...)`!
+  // rc-14 (Astra RC13-M-03) + rc-14.1: Stage re-encryption of ALL wallet-scoped delegated-harvesting
+  // remote keys from authoritative `storedWallet.remoteKeys` AND any legacy `sirius_remote_key_*`
+  // entries belonging to this wallet's accounts, verify derived keypairs, and commit accounts +
+  // remoteKeys together in ONE single crash-safe atomic `localStorage.setItem('sw', ...)`!
   const walletAccountIds = new Set<string>();
-  for (const acc of wallet.accounts) {
+  for (const acc of [...storedWallet.accounts, ...(wallet.accounts || [])]) {
     if (acc?.address) {
       walletAccountIds.add(String(acc.address).toUpperCase());
       walletAccountIds.add(String(acc.address).replace(/-/g, "").toUpperCase());
@@ -284,10 +321,13 @@ const changeWalletPasswd = () => {
   };
 
   try {
-    // 1. Re-encrypt unified remoteKeys already stored inside `wallet.remoteKeys`
-    const existingUnified = wallet.remoteKeys && typeof wallet.remoteKeys === "object" ? wallet.remoteKeys : {};
+    // 1. Re-encrypt authoritative unified remoteKeys from `storedWallet.remoteKeys` (never stale in-memory state!)
+    const existingUnified =
+      storedWallet.remoteKeys && typeof storedWallet.remoteKeys === "object"
+        ? storedWallet.remoteKeys
+        : {};
     for (const [keyId, record] of Object.entries(existingUnified)) {
-      stagedRemoteKeysMap[keyId] = reEncryptRemoteRecord(record, `wallet.remoteKeys[${keyId}]`);
+      stagedRemoteKeysMap[keyId] = reEncryptRemoteRecord(record, `storedWallet.remoteKeys[${keyId}]`);
     }
 
     // 2. Migrate & re-encrypt any legacy standalone `sirius_remote_key_*` belonging to THIS wallet's accounts
@@ -325,43 +365,45 @@ const changeWalletPasswd = () => {
     return;
   }
 
-  // Snapshot in-memory wallet state so we can restore cleanly if the single atomic commit fails
-  const prevAccountState = wallet.accounts.map((acc) => ({
-    algo: acc.algo,
-    encrypted: acc.encrypted,
-    iv: acc.iv,
-  }));
-  const prevRemoteKeys = { ...(wallet.remoteKeys || {}) };
-
   try {
-    for (let i = 0; i < stagedAccounts.length; i++) {
-      wallet.accounts[i].algo = stagedAccounts[i].algo;
-      wallet.accounts[i].encrypted = stagedAccounts[i].encrypted;
-      wallet.accounts[i].iv = stagedAccounts[i].iv;
-    }
-    wallet.remoteKeys = { ...stagedRemoteKeysMap };
-
-    // Serialize updated `sw` (containing BOTH re-encrypted accounts AND re-encrypted wallet-scoped remoteKeys)
-    // and commit via ONE SINGLE atomic `localStorage.setItem('sw', ...)` with concurrency check + readback!
-    const walletsInstance = new SimpleWallets();
-    const walletIndex = walletsInstance.wallets.findIndex(
-      (w) => w.name === wallet.name && w.networkName === wallet.networkName
-    );
-    if (walletIndex < 0) {
-      throw new Error("Active wallet record not found in localStorage; password was NOT changed.");
-    }
-    walletsInstance.wallets[walletIndex] = wallet.convertToSimpleWallet();
-    const nextSwJson = JSON.stringify(walletsInstance.wallets);
+    // Update ONLY the re-encrypted accounts & remoteKeys on the authoritative parsed `storedWallet`
+    // (preserving contacts, labels, and any newer keys/accounts from other tabs — NEVER clobbering
+    // with stale in-memory `wallet.convertToSimpleWallet()`), then commit via ONE SINGLE atomic
+    // `localStorage.setItem('sw', ...)` with optimistic concurrency check + readback verification!
+    const nextStoredWallet = {
+      ...storedWallet,
+      accounts: storedWallet.accounts.map((acc: any, i: number) => ({
+        ...acc,
+        algo: stagedAccounts[i].algo,
+        encrypted: stagedAccounts[i].encrypted,
+        iv: stagedAccounts[i].iv,
+      })),
+      remoteKeys: { ...stagedRemoteKeysMap },
+    };
+    const nextStoredWallets = storedWallets.slice();
+    nextStoredWallets[walletIndex] = nextStoredWallet;
+    const nextSwJson = JSON.stringify(nextStoredWallets);
 
     commitSingleAtomicRecord(localStorage, "sw", nextSwJson, prevSwRaw);
-  } catch (e: any) {
-    // Restore in-memory wallet state to exact pre-change values
-    for (let i = 0; i < prevAccountState.length; i++) {
-      wallet.accounts[i].algo = prevAccountState[i].algo;
-      wallet.accounts[i].encrypted = prevAccountState[i].encrypted;
-      wallet.accounts[i].iv = prevAccountState[i].iv;
+
+    // Sync in-memory wallet state ONLY AFTER atomic commit & readback succeeded
+    const rotatedByAddress = new Map<string, { algo: string; encrypted: string; iv: string }>();
+    for (const acc of nextStoredWallet.accounts) {
+      if (acc?.address) rotatedByAddress.set(String(acc.address).toUpperCase(), acc);
+      if (acc?.publicKey) rotatedByAddress.set(String(acc.publicKey).toUpperCase(), acc);
     }
-    wallet.remoteKeys = prevRemoteKeys;
+    for (const memAcc of wallet.accounts || []) {
+      const updated =
+        (memAcc?.address && rotatedByAddress.get(String(memAcc.address).toUpperCase())) ||
+        (memAcc?.publicKey && rotatedByAddress.get(String(memAcc.publicKey).toUpperCase()));
+      if (updated) {
+        memAcc.algo = updated.algo;
+        memAcc.encrypted = updated.encrypted;
+        memAcc.iv = updated.iv;
+      }
+    }
+    wallet.remoteKeys = { ...stagedRemoteKeysMap };
+  } catch (e: any) {
     isRotatingPassword.value = false;
 
     const isRecoveryRequired = e instanceof AtomicStorageCommitError && e.recoveryRequired;

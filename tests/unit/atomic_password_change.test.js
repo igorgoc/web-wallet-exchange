@@ -160,3 +160,209 @@ test('5. rc-14 (Astra RC13-M-03 single-record atomic commit): Unified sw record 
   );
   assert.equal(sConcurrent.setCalls, 0, 'Must abort before calling setItem on concurrent tab mutation');
 });
+
+function loadChangeWalletPasswdFromVue() {
+  const vuePath = path.resolve(
+    __dirname,
+    '../../src/modules/services/submodule/settings/components/changeAccountPassword.vue'
+  );
+  const src = fs.readFileSync(vuePath, 'utf8');
+  const startIdx = src.indexOf('const changeWalletPasswd = () => {');
+  const endIdx = src.indexOf('</script>', startIdx);
+  assert.ok(startIdx > 0 && endIdx > startIdx, 'changeWalletPasswd body must exist in changeAccountPassword.vue');
+  const tsBody = src.slice(startIdx, endIdx);
+  return esbuild.transformSync(tsBody, { loader: 'ts', format: 'cjs', target: 'es2020' }).code;
+}
+
+test('6. rc-14.1 (Astra RC14 stale-wallet exact PoC): Stale tab MUST NOT overwrite newer stored remote key with undecryptable/unverified state', () => {
+  const vm = require('node:vm');
+  const jsBody = loadChangeWalletPasswdFromVue();
+  const copy = (x) => JSON.parse(JSON.stringify(x));
+  const account = {
+    name: 'A',
+    address: 'X' + 'A'.repeat(39),
+    publicKey: 'A'.repeat(64),
+    algo: 'old',
+    encrypted: 'old-account',
+    iv: 'old-iv',
+  };
+  const id = account.address;
+  const stale = {
+    name: 'solo',
+    networkName: 'mainnet',
+    accounts: [copy(account)],
+    remoteKeys: {},
+    contacts: [],
+    labels: [],
+  };
+  stale.convertToSimpleWallet = () => copy(stale);
+  const latest = copy(stale);
+  latest.remoteKeys[id] = {
+    algo: 'pass:scrypt-v2',
+    encrypted: 'newly-added-in-other-tab',
+    iv: 'fake-iv',
+    publicKey: 'B'.repeat(64),
+  };
+
+  let raw = JSON.stringify([latest]);
+  let signouts = 0;
+  let success = 0;
+  let writes = 0;
+  const toasts = [];
+  const storage = {
+    getItem: (k) => (k === 'sw' ? raw : null),
+    setItem: (k, v) => {
+      assert.equal(k, 'sw');
+      raw = v;
+      writes += 1;
+    },
+    removeItem: () => {},
+    length: 1,
+    key: (i) => (i === 0 ? 'sw' : null),
+  };
+
+  const ctx = {
+    isRotatingPassword: { value: false },
+    walletState: { currentLoggedInWallet: stale },
+    passwd: { value: 'old-password' },
+    walletPasswd: { value: 'new-password' },
+    localStorage: storage,
+    WalletUtils: {
+      createPassword: (x) => x,
+      decryptPrivateKey: () => 'C'.repeat(64),
+      encryptPrivateKeyV2: () => ({ algo: 'pass:scrypt-v2', encrypted: 'rotated-account', iv: 'new-iv' }),
+    },
+    ChainUtils: { isPrivateKeyValid: () => true },
+    AppState: { networkType: 184 },
+    NetworkType: { TEST_NET: 168 },
+    isKeystoreV2: (enc) => String(enc).startsWith('v2:'),
+    decryptPrivateKeyV2: () => '',
+    encryptPrivateKeyV2: () => ({ algo: 'pass:scrypt-v2', encrypted: 'v2:new', iv: 'new-iv' }),
+    Crypto: { passwordToPrivateKey: () => {} },
+    WalletAlgorithm: { Pass_bip32: 0 },
+    Account: { createFromPrivateKey: () => ({ publicKey: 'B'.repeat(64) }) },
+    commitSingleAtomicRecord,
+    AtomicStorageCommitError,
+    err: { value: '' },
+    toast: { add: (t) => toasts.push(t) },
+    clearInput: () => {},
+    showSuccess: () => {
+      success += 1;
+    },
+    logout: () => {
+      signouts += 1;
+    },
+  };
+
+  vm.runInNewContext(jsBody + '\nchangeWalletPasswd();', ctx);
+  const state = JSON.parse(raw)[0];
+  assert.equal(writes, 0, 'Must abort BEFORE writing sw when stored remoteKey cannot be decrypted');
+  assert.equal(success, 0, 'Must NOT show success');
+  assert.equal(signouts, 0, 'Must NOT sign out');
+  assert.deepEqual(state.remoteKeys[id], latest.remoteKeys[id], 'Newer remote key saved in another tab MUST remain intact');
+  assert.equal(state.accounts[0].encrypted, 'old-account', 'Stored account MUST remain untouched');
+  assert.equal(ctx.isRotatingPassword.value, false, 'isRotatingPassword lock must reset after abort');
+  assert.ok(toasts.some((t) => t.severity === 'error'), 'Must display an error toast');
+});
+
+test('7. rc-14.1 (Astra RC14 stale-wallet positive control): Stale tab rotates authoritative stored accounts + newer Tab-B remoteKey + preserves newer contacts in 1 atomic write', () => {
+  const vm = require('node:vm');
+  const jsBody = loadChangeWalletPasswdFromVue();
+  const copy = (x) => JSON.parse(JSON.stringify(x));
+  const account = {
+    name: 'A',
+    address: 'X' + 'A'.repeat(39),
+    publicKey: 'A'.repeat(64),
+    algo: 'pass:scrypt-v2',
+    encrypted: 'v2:old-account',
+    iv: 'old-iv',
+  };
+  const id = account.address;
+  const stale = {
+    name: 'solo',
+    networkName: 'mainnet',
+    accounts: [copy(account)],
+    remoteKeys: {},
+    contacts: [],
+    labels: [],
+  };
+  stale.convertToSimpleWallet = () => copy(stale);
+
+  // Tab B added a genuine remote key (encrypted under old-password) AND a new contact to localStorage.sw
+  const latest = copy(stale);
+  latest.remoteKeys[id] = {
+    algo: 'pass:scrypt-v2',
+    encrypted: 'v2:genuine-tab-b-remote-key',
+    iv: 'tab-b-iv',
+    publicKey: 'B'.repeat(64),
+  };
+  latest.contacts = [{ name: 'Alice', address: 'X' + 'D'.repeat(39), group: '-none-' }];
+
+  let raw = JSON.stringify([latest]);
+  let signouts = 0;
+  let success = 0;
+  let writes = 0;
+  const storage = {
+    getItem: (k) => (k === 'sw' ? raw : null),
+    setItem: (k, v) => {
+      assert.equal(k, 'sw');
+      raw = v;
+      writes += 1;
+    },
+    removeItem: () => {},
+    length: 1,
+    key: (i) => (i === 0 ? 'sw' : null),
+  };
+
+  const ctx = {
+    isRotatingPassword: { value: false },
+    walletState: { currentLoggedInWallet: stale },
+    passwd: { value: 'old-password' },
+    walletPasswd: { value: 'new-password' },
+    localStorage: storage,
+    WalletUtils: {
+      createPassword: (x) => x,
+      decryptPrivateKey: () => 'C'.repeat(64),
+      encryptPrivateKeyV2: () => ({ algo: 'pass:scrypt-v2', encrypted: 'v2:rotated-account', iv: 'new-acc-iv' }),
+    },
+    ChainUtils: { isPrivateKeyValid: () => true },
+    AppState: { networkType: 184 },
+    NetworkType: { TEST_NET: 168 },
+    isKeystoreV2: (enc) => String(enc).startsWith('v2:'),
+    decryptPrivateKeyV2: (pwd, enc) =>
+      pwd === 'old-password' && enc === 'v2:genuine-tab-b-remote-key' ? 'E'.repeat(64) : '',
+    encryptPrivateKeyV2: (pwd, priv) => ({
+      algo: 'pass:scrypt-v2',
+      encrypted: `v2:rotated:${pwd}:${priv.slice(0, 4)}`,
+      iv: 'new-rk-iv',
+    }),
+    Crypto: { passwordToPrivateKey: () => {} },
+    WalletAlgorithm: { Pass_bip32: 0 },
+    Account: { createFromPrivateKey: () => ({ publicKey: 'B'.repeat(64) }) },
+    commitSingleAtomicRecord,
+    AtomicStorageCommitError,
+    err: { value: '' },
+    toast: { add: () => {} },
+    clearInput: () => {},
+    showSuccess: () => {
+      success += 1;
+    },
+    logout: () => {
+      signouts += 1;
+    },
+  };
+
+  vm.runInNewContext(jsBody + '\nchangeWalletPasswd();', ctx);
+  const state = JSON.parse(raw)[0];
+  assert.equal(writes, 1, 'Must commit authoritative accounts + remoteKeys in strictly 1 atomic write');
+  assert.equal(success, 1);
+  assert.equal(signouts, 1);
+  assert.equal(state.accounts[0].encrypted, 'v2:rotated-account');
+  assert.equal(
+    state.remoteKeys[id]?.encrypted,
+    'v2:rotated:new-password:EEEE',
+    'Newer Tab-B remote key MUST be rotated to new-password and preserved (NEVER dropped!)'
+  );
+  assert.equal(state.remoteKeys[id]?.publicKey, 'B'.repeat(64));
+  assert.deepEqual(state.contacts, latest.contacts, 'Newer Tab-B contacts MUST be preserved');
+});
