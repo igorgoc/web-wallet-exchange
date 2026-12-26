@@ -705,7 +705,6 @@ import {
 } from "tsjs-xpx-chain-sdk";
 import { copyToClipboard } from "@/util/functions";
 import { commitSingleAtomicRecord } from "@/util/atomicPasswordChange";
-import { SimpleWallets } from "@/models/simpleWallets";
 import {
   ValidatorDiscoveryService,
   type VerifiedValidator,
@@ -766,9 +765,26 @@ const getStoredRemoteKeyRecord = (
 ): { type: "encrypted"; data: EncryptedRemoteKeyData } | null => {
   if (!keyIdentifier) return null;
   try {
-    // rc-14 (Astra RC13-M-03): Read authoritative wallet-scoped encrypted remote key inside `sw` first
+    // rc-14.1: Read fresh authoritative `sw` from localStorage first (so keys saved in another tab are visible immediately),
+    // falling back to in-memory `activeWallet.remoteKeys` only if `sw` cannot be parsed.
     const activeWallet = walletState.currentLoggedInWallet;
-    const unifiedMap = activeWallet?.remoteKeys;
+    let unifiedMap: Record<string, any> | undefined = activeWallet?.remoteKeys;
+    if (activeWallet) {
+      try {
+        const rawSw = localStorage.getItem("sw");
+        if (rawSw) {
+          const parsedSw = JSON.parse(rawSw);
+          if (Array.isArray(parsedSw)) {
+            const storedWallet = parsedSw.find(
+              (w: any) => w && w.name === activeWallet.name && w.networkName === activeWallet.networkName
+            );
+            if (storedWallet && storedWallet.remoteKeys && typeof storedWallet.remoteKeys === "object") {
+              unifiedMap = storedWallet.remoteKeys;
+            }
+          }
+        }
+      } catch {}
+    }
     if (unifiedMap && typeof unifiedMap === "object") {
       const normId = keyIdentifier.replace(/-/g, "").toUpperCase();
       const rec =
@@ -827,29 +843,53 @@ const saveEncryptedRemoteKey = (
       publicKey: derivedPub,
     };
 
-    // rc-14 (Astra RC13-M-03): Persist inside unified wallet record `sw` via single atomic write + readback!
+    // rc-14.1 (Astra RC14 stale-wallet): Merge into authoritative parsed `storedWallet` from `sw`
+    // (never clobbering newer accounts/contacts/remoteKeys written in another tab), verify that
+    // `passwordStr` still decrypts the stored wallet's latest account ciphertext, and commit atomically!
     if (activeWallet) {
       const prevSwRaw = localStorage.getItem("sw");
-      const prevRemoteKeys = { ...(activeWallet.remoteKeys || {}) };
-      try {
-        activeWallet.remoteKeys = { ...prevRemoteKeys, [keyIdentifier]: payload };
-        const walletsInstance = new SimpleWallets();
-        const walletIndex = walletsInstance.wallets.findIndex(
-          (w) => w.name === activeWallet.name && w.networkName === activeWallet.networkName
-        );
-        if (walletIndex < 0) {
-          throw new Error("Active wallet not found in sw storage");
-        }
-        walletsInstance.wallets[walletIndex] = activeWallet.convertToSimpleWallet();
-        commitSingleAtomicRecord(localStorage, "sw", JSON.stringify(walletsInstance.wallets), prevSwRaw);
-        try {
-          localStorage.removeItem("sirius_remote_key_" + keyIdentifier);
-        } catch (_) {}
-        return true;
-      } catch (innerErr) {
-        activeWallet.remoteKeys = prevRemoteKeys;
-        throw innerErr;
+      if (!prevSwRaw) {
+        throw new Error("Wallet storage (sw) is missing");
       }
+      const storedWallets = JSON.parse(prevSwRaw);
+      if (!Array.isArray(storedWallets)) {
+        throw new Error("Wallet storage (sw) is malformed");
+      }
+      const walletIndex = storedWallets.findIndex(
+        (w: any) => w && w.name === activeWallet.name && w.networkName === activeWallet.networkName
+      );
+      if (walletIndex < 0) {
+        throw new Error("Active wallet not found in sw storage");
+      }
+      const storedWallet = storedWallets[walletIndex];
+      if (Array.isArray(storedWallet.accounts) && storedWallet.accounts.length > 0) {
+        const checkAcc = storedWallet.accounts[0];
+        const checkPriv = WalletUtils.decryptPrivateKey(
+          WalletUtils.createPassword(passwordStr),
+          checkAcc.encrypted,
+          checkAcc.iv
+        );
+        if (!checkPriv || !/^[0-9a-fA-F]{64}$/.test(checkPriv)) {
+          throw new Error("Wallet password changed in another tab; reload and sign in again.");
+        }
+      }
+      const mergedRemoteKeys = {
+        ...(storedWallet.remoteKeys && typeof storedWallet.remoteKeys === "object"
+          ? storedWallet.remoteKeys
+          : {}),
+        [keyIdentifier]: payload,
+      };
+      const nextStoredWallets = storedWallets.slice();
+      nextStoredWallets[walletIndex] = {
+        ...storedWallet,
+        remoteKeys: mergedRemoteKeys,
+      };
+      commitSingleAtomicRecord(localStorage, "sw", JSON.stringify(nextStoredWallets), prevSwRaw);
+      activeWallet.remoteKeys = mergedRemoteKeys;
+      try {
+        localStorage.removeItem("sirius_remote_key_" + keyIdentifier);
+      } catch (_) {}
+      return true;
     }
 
     localStorage.setItem("sirius_remote_key_" + keyIdentifier, JSON.stringify(payload));

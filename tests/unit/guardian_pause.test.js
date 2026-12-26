@@ -666,3 +666,90 @@ test('16. rc-14 (Astra RC13-M-02): Corroborated valid receipt with ACTIVE paused
   // Mainnet status badge MUST NOT be overwritten to PAUSED by the Testnet confirmation!
   assert.notEqual(hSwitch.els.vaultStatus.textContent, 'PAUSED');
 });
+
+test('17. rc-14.1 (Astra RC14 guardian-hang exact PoC): Hung wallet eth_getTransactionReceipt NEVER stalls pause loop or leaves pauseBtn disabled', async () => {
+  let walletReceiptStarted = false;
+  let publicReceipts = 0;
+  const txHash = '0x' + 'ab'.repeat(32);
+  const baseRpc = makeRpcResponder({
+    chainIdHex: '0x61',
+    pausedFn: () => false,
+    receiptFn: () => {
+      publicReceipts += 1;
+      return null;
+    },
+  });
+  const { els } = createHarness({
+    fetchImpl: baseRpc,
+    ethereumImpl: {
+      request: async ({ method }) => {
+        if (method === 'eth_requestAccounts' || method === 'eth_accounts') return [GUARDIAN_ADDR];
+        if (method === 'eth_chainId') return '0x61';
+        if (method === 'eth_sendTransaction') return txHash;
+        if (method === 'eth_getTransactionReceipt') {
+          walletReceiptStarted = true;
+          return new Promise(() => {}); // Hung mobile wallet RPC that never settles!
+        }
+        throw new Error('unexpected wallet call: ' + method);
+      },
+    },
+  });
+
+  await els.connectBtn.trigger('click');
+  assert.equal(els.pauseBtn.disabled, false);
+
+  await els.pauseBtn.trigger('click');
+  assert.equal(walletReceiptStarted, true, 'Wallet receipt query should have been attempted');
+  assert.ok(publicReceipts >= 3, 'Public RPCs must still be queried cleanly');
+  assert.equal(els.pauseBtn.disabled, false, 'pauseBtn MUST re-enable after poll loop finishes despite hung wallet RPC');
+  assert.match(els.logBox.textContent, /BscScan/i);
+  assert.doesNotMatch(els.logBox.textContent, /CONFIRMED/);
+});
+
+test('18. rc-14.1 (Astra RC14 guardian-hang): Hung wallet receipt still confirms via 2 agreeing public RPCs, and hung wallet eth_call fails open cleanly', async () => {
+  // 18a: Wallet eth_getTransactionReceipt hangs forever, but 2+ chain-verified public RPCs corroborate canonical receipt + PAUSED
+  const txHash = '0x' + 'cd'.repeat(32);
+  const validRec = makeCanonicalReceipt(txHash, PINNED_TESTNET_VAULT, '0x1');
+  let pausedNow = false;
+  const hConfirm = createHarness({
+    fetchImpl: makeRpcResponder({
+      chainIdHex: '0x61',
+      pausedFn: () => pausedNow,
+      receiptFn: () => (pausedNow ? validRec : null),
+    }),
+    ethereumImpl: {
+      request: async ({ method }) => {
+        if (method === 'eth_requestAccounts' || method === 'eth_accounts') return [GUARDIAN_ADDR];
+        if (method === 'eth_chainId') return '0x61';
+        if (method === 'eth_sendTransaction') {
+          pausedNow = true;
+          return txHash;
+        }
+        if (method === 'eth_getTransactionReceipt') return new Promise(() => {}); // Hung forever!
+        throw new Error('unexpected wallet call: ' + method);
+      },
+    },
+  });
+  await hConfirm.els.connectBtn.trigger('click');
+  await hConfirm.els.pauseBtn.trigger('click');
+  assert.match(hConfirm.els.logBox.textContent, /CONFIRMED — VAULT IS PAUSED!/);
+  assert.equal(hConfirm.els.pauseBtn.disabled, false);
+
+  // 18b: All public RPCs fail AND wallet eth_call hangs forever -> times out cleanly, fails open with pauseBtn enabled!
+  const hFailOpen = createHarness({
+    fetchImpl: async () => {
+      throw new Error('All public RPCs unreachable');
+    },
+    ethereumImpl: {
+      request: async ({ method }) => {
+        if (method === 'eth_requestAccounts' || method === 'eth_accounts') return [GUARDIAN_ADDR];
+        if (method === 'eth_chainId') return '0x61';
+        if (method === 'eth_call') return new Promise(() => {}); // Hung forever!
+        throw new Error('unexpected wallet call: ' + method);
+      },
+    },
+  });
+  await hFailOpen.els.connectBtn.trigger('click');
+  assert.equal(hFailOpen.els.pauseBtn.disabled, false, 'Hung wallet eth_call must time out and keep Pause enabled (fail-open)');
+  assert.match(hFailOpen.els.vaultStatus.textContent, /Status Unknown/i);
+});

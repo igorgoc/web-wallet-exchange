@@ -48,6 +48,7 @@
   let statusReadSeq = 0;
   let pauseInFlight = false;
   const RPC_TIMEOUT_MS = 3500;
+  const WALLET_READ_TIMEOUT_MS = 2500;
   const verifiedRpcChains = new Set();
 
   function log(msg) {
@@ -132,18 +133,54 @@
     return BigInt(result) === 1n;
   }
 
+  // rc-14.1 (Astra RC14 guardian-hang): Bound all non-interactive wallet read RPCs
+  // (eth_chainId, eth_call, eth_getTransactionReceipt, eth_accounts) so a hung mobile
+  // wallet provider can NEVER block Promise.allSettled or freeze pauseBtn disabled.
+  // Interactive approval prompts (eth_requestAccounts, wallet_switchEthereumChain,
+  // wallet_addEthereumChain, eth_sendTransaction) are intentionally NOT timed out here.
+  function walletRequestWithTimeout(req, timeoutMs = WALLET_READ_TIMEOUT_MS) {
+    if (!window.ethereum || typeof window.ethereum.request !== 'function') {
+      return Promise.reject(new Error('Wallet provider unavailable'));
+    }
+    let timer = null;
+    return new Promise((resolve, reject) => {
+      let settled = false;
+      timer = setTimeout(() => {
+        if (settled) return;
+        settled = true;
+        reject(new Error('Wallet RPC timed out (' + (req && req.method ? req.method : 'request') + ')'));
+      }, timeoutMs);
+      Promise.resolve()
+        .then(() => window.ethereum.request(req))
+        .then(
+          (res) => {
+            if (settled) return;
+            settled = true;
+            if (timer && typeof clearTimeout === 'function') clearTimeout(timer);
+            resolve(res);
+          },
+          (err) => {
+            if (settled) return;
+            settled = true;
+            if (timer && typeof clearTimeout === 'function') clearTimeout(timer);
+            reject(err);
+          }
+        );
+    });
+  }
+
   async function queryPausedViaWallet(vault, expectedChainIdHex) {
     if (!window.ethereum || typeof window.ethereum.request !== 'function') {
       throw new Error('Wallet provider unavailable');
     }
     // Never treat a wrong-chain eth_call response as authoritative paused() state!
-    const currentChain = await window.ethereum.request({ method: 'eth_chainId' });
+    const currentChain = await walletRequestWithTimeout({ method: 'eth_chainId' });
     const normCurrent = normalizeHexChainId(currentChain);
     const expectedNorm = normalizeHexChainId(expectedChainIdHex);
     if (expectedNorm && normCurrent !== expectedNorm) {
       throw new Error('Wallet is on wrong chain (' + (normCurrent || 'invalid') + ', expected ' + expectedNorm + ')');
     }
-    const result = await window.ethereum.request({
+    const result = await walletRequestWithTimeout({
       method: 'eth_call',
       params: [{ to: vault, data: SEL_PAUSED }, 'latest'],
     });
@@ -229,11 +266,11 @@
     if (window.ethereum && typeof window.ethereum.request === 'function') {
       tasks.push(
         (async () => {
-          const currentChain = await window.ethereum.request({ method: 'eth_chainId' });
+          const currentChain = await walletRequestWithTimeout({ method: 'eth_chainId' });
           if (normalizeHexChainId(currentChain) !== normalizeHexChainId(net.chainIdHex)) {
             throw new Error('Wallet on wrong chain for receipt');
           }
-          const rec = await window.ethereum.request({
+          const rec = await walletRequestWithTimeout({
             method: 'eth_getTransactionReceipt',
             params: [txHash],
           });
@@ -392,7 +429,7 @@
 
   async function ensureChain(net) {
     const readChainHex = async () => {
-      const raw = await window.ethereum.request({ method: 'eth_chainId' });
+      const raw = await walletRequestWithTimeout({ method: 'eth_chainId' });
       return typeof raw === 'number' ? '0x' + raw.toString(16) : String(raw || '').trim().toLowerCase();
     };
     const targetHex = net.chainIdHex.toLowerCase();
@@ -515,7 +552,7 @@
       pauseBtn.disabled = true;
       await ensureChain(capturedNet);
       // Refresh active account right before sending so switching accounts inside MetaMask never sends stale `from`
-      const liveAccounts = await window.ethereum.request({ method: 'eth_accounts' }).catch(() => null);
+      const liveAccounts = await walletRequestWithTimeout({ method: 'eth_accounts' }).catch(() => null);
       if (Array.isArray(liveAccounts) && liveAccounts[0]) {
         connectedAccount = liveAccounts[0];
         walletLabel.textContent = shortAddr(connectedAccount);
