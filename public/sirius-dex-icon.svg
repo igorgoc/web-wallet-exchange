@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64" role="img" aria-label="Sirius DEX">
+  <title>Sirius DEX</title>
+  <rect width="64" height="64" rx="13" fill="#0B1220"/>
+  <path d="M32 5 41 25 34 29 26 21Z M59 32 39 41 35 34 43 26Z" fill="#38BDF8"/>
+  <path d="M32 59 23 39 30 35 38 43Z M5 32 25 23 29 30 21 38Z" fill="#22D3EE"/>
+</svg>

@@ -377,6 +377,50 @@
         </div>
 
         <div v-if="statusNotice" class="status-msg" :class="statusNoticeType">{{ statusNotice }}</div>
+
+        <!-- Environment-aware Sirius DEX Architecture Badge (presentation-only inline SVG) -->
+        <div class="bridge-badge-wrap">
+          <svg
+            xmlns="http://www.w3.org/2000/svg"
+            width="180"
+            height="220"
+            viewBox="0 0 180 220"
+            role="img"
+            :aria-label="bridgeInfo?.isMainnet && bridgeInfo?.ready ? 'Sirius DEX — Native Sirius L1, non-custodial, capped beta; bridge administration 48-hour timelock' : 'Sirius DEX — Native Sirius L1, non-custodial'"
+          >
+            <title>Sirius DEX — Native Sirius L1</title>
+            <rect x=".5" y=".5" width="179" height="219" rx="14" fill="#0B1220" stroke="#294253" />
+            <g transform="translate(46 22) scale(1.375)">
+              <path d="M32 5 41 25 34 29 26 21Z M59 32 39 41 35 34 43 26Z" fill="#38BDF8" />
+              <path d="M32 59 23 39 30 35 38 43Z M5 32 25 23 29 30 21 38Z" fill="#22D3EE" />
+            </g>
+            <g font-family="system-ui,-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif" text-anchor="middle">
+              <text x="90" y="127" font-size="22" font-weight="700" letter-spacing=".8" fill="#F2F5F8">SIRIUS DEX</text>
+              <text x="90" y="144" font-size="11" font-weight="600" letter-spacing=".65" fill="#22D3EE">NATIVE SIRIUS L1</text>
+              <path d="M16 156H164" stroke="#294253" />
+              <text x="90" y="173" font-size="10.5" font-weight="600" fill="#D6E4ED">NON-CUSTODIAL</text>
+              <text x="90" y="189" font-size="11" font-weight="700" letter-spacing=".6" fill="#38BDF8">
+                {{
+                  bridgeInfo?.isMainnet && bridgeInfo?.ready
+                    ? 'CAPPED BETA'
+                    : bridgeInfo?.isMainnet
+                      ? 'MAINNET PRE-LAUNCH'
+                      : 'TESTNET 2'
+                }}
+              </text>
+              <text
+                v-if="bridgeInfo?.isMainnet && bridgeInfo?.ready"
+                x="90"
+                y="206"
+                font-size="8.5"
+                font-weight="600"
+                fill="#B5C0CC"
+              >
+                BRIDGE ADMIN: 48h TIMELOCK
+              </text>
+            </g>
+          </svg>
+        </div>
       </div>
     </div>
   </div>
@@ -1772,6 +1816,12 @@ watch(
 .wp-sub { font-size: 12px; color: var(--dex-secondary); margin-top: 2px; }
 .wp-link { color: var(--dex-accent); text-decoration: none; }
 .wp-link:hover { text-decoration: underline; }
+
+.bridge-badge-wrap {
+  display: flex;
+  justify-content: center;
+  padding: 6px 0 2px;
+}
 
 @media (max-width: 640px) {
   .bridge-overlay {
