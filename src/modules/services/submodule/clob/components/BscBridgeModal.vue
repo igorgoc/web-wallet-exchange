@@ -386,9 +386,18 @@
             height="220"
             viewBox="0 0 180 220"
             role="img"
-            :aria-label="bridgeInfo?.isMainnet && bridgeInfo?.ready ? 'Sirius DEX — Native Sirius L1, non-custodial, capped beta; bridge administration 48-hour timelock' : 'Sirius DEX — Native Sirius L1, non-custodial'"
+            :aria-label="
+              !bridgeInfo || typeof bridgeInfo.isMainnet !== 'boolean'
+                ? 'Sirius DEX — Native Sirius L1, non-custodial, bridge network unknown or verifying'
+                : bridgeInfo.isMainnet && bridgeInfo.ready
+                  ? 'Sirius DEX — Native Sirius L1, non-custodial, capped beta; configured bridge architecture uses 48-hour admin timelock'
+                  : bridgeInfo.isMainnet
+                    ? 'Sirius DEX — Native Sirius L1, non-custodial, Mainnet pre-launch'
+                    : 'Sirius DEX — Native Sirius L1, non-custodial, Testnet 2'
+            "
           >
             <title>Sirius DEX — Native Sirius L1</title>
+            <desc>Non-custodial native Sirius L1 DEX. Bridge network status reflects verified bridge configuration; Mainnet bridge architecture is configured with a 48-hour admin timelock.</desc>
             <rect x=".5" y=".5" width="179" height="219" rx="14" fill="#0B1220" stroke="#294253" />
             <g transform="translate(46 22) scale(1.375)">
               <path d="M32 5 41 25 34 29 26 21Z M59 32 39 41 35 34 43 26Z" fill="#38BDF8" />
@@ -401,22 +410,34 @@
               <text x="90" y="173" font-size="10.5" font-weight="600" fill="#D6E4ED">NON-CUSTODIAL</text>
               <text x="90" y="189" font-size="11" font-weight="700" letter-spacing=".6" fill="#38BDF8">
                 {{
-                  bridgeInfo?.isMainnet && bridgeInfo?.ready
-                    ? 'CAPPED BETA'
-                    : bridgeInfo?.isMainnet
-                      ? 'MAINNET PRE-LAUNCH'
-                      : 'TESTNET 2'
+                  !bridgeInfo || typeof bridgeInfo.isMainnet !== 'boolean'
+                    ? 'NETWORK UNKNOWN'
+                    : bridgeInfo.isMainnet && bridgeInfo.ready
+                      ? 'CAPPED BETA'
+                      : bridgeInfo.isMainnet
+                        ? 'MAINNET PRE-LAUNCH'
+                        : 'TESTNET 2'
                 }}
               </text>
               <text
-                v-if="bridgeInfo?.isMainnet && bridgeInfo?.ready"
+                v-if="!bridgeInfo || typeof bridgeInfo.isMainnet !== 'boolean'"
                 x="90"
                 y="206"
                 font-size="8.5"
                 font-weight="600"
                 fill="#B5C0CC"
               >
-                BRIDGE ADMIN: 48h TIMELOCK
+                VERIFYING BRIDGE CONFIG
+              </text>
+              <text
+                v-else-if="bridgeInfo.isMainnet && bridgeInfo.ready"
+                x="90"
+                y="206"
+                font-size="8.5"
+                font-weight="600"
+                fill="#B5C0CC"
+              >
+                48h TIMELOCK ARCHITECTURE
               </text>
             </g>
           </svg>
