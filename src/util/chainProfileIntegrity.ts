@@ -28,8 +28,9 @@ export const CANONICAL_CHAIN_PROFILE_PINS: Record<string, CanonicalPresetPin> = 
     networkType: 184,
     generationHash: '10540AD3A1BF46B1A05D8B1CF0252BC9FB2E0B53CFD748262B0CE341CEAFEB6B',
     allowedApiHosts: [
-      'betelgeuse.xpxsirius.io',
       'arcturus.xpxsirius.io',
+      'lyrasithara.xpxsirius.io',
+      'betelgeuse.xpxsirius.io',
       'aldebaran.xpxsirius.io',
     ],
     allowedExplorerHosts: ['explorer.xpxsirius.io'],
