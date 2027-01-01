@@ -4,8 +4,9 @@ dynamic_configuration = {
         "Sirius Mainnet": {
           "version": "0.9.0",
           "apiNodes":[
-              "betelgeuse.xpxsirius.io",
               "arcturus.xpxsirius.io",
+              "lyrasithara.xpxsirius.io",
+              "betelgeuse.xpxsirius.io",
               "aldebaran.xpxsirius.io"
           ],
           "httpPort": 3000,
