@@ -57,7 +57,7 @@ export default defineConfig(({ command, mode }) => {
             } catch (_) {}
           }
 
-          // 2. Inject VITE_BSC_MAINNET_VAULT_ADDRESS into dist/guardian-pause.js so Emergency Pause works on Mainnet Day 0!
+          // 2. Inject VITE_BSC_MAINNET_VAULT_ADDRESS into dist/guardian-pause.js & default dist/guardian-pause.html to Mainnet (56)!
           if (/^0x[0-9a-fA-F]{40}$/.test(mainnetVaultRaw) && !/^0x0{40}$/i.test(mainnetVaultRaw)) {
             const gpPath = path.join(distDir, "guardian-pause.js");
             if (fs.existsSync(gpPath)) {
@@ -67,6 +67,24 @@ export default defineConfig(({ command, mode }) => {
                 `defaultVault: '${mainnetVaultRaw}',`
               );
               fs.writeFileSync(gpPath, gp, "utf8");
+            }
+            const gpHtmlPath = path.join(distDir, "guardian-pause.html");
+            if (fs.existsSync(gpHtmlPath)) {
+              let html = fs.readFileSync(gpHtmlPath, "utf8");
+              html = html
+                .replace(
+                  '<option value="97" selected>BSC Testnet (Chain ID 97)</option>\n      <option value="56">BSC Mainnet (Chain ID 56)</option>',
+                  '<option value="56" selected>BSC Mainnet (Chain ID 56)</option>\n      <option value="97">BSC Testnet (Chain ID 97)</option>'
+                )
+                .replace(
+                  'value="0x1602f94cB0e3A989F2C6e3bAd99c2C85b21860f3"',
+                  `value="${mainnetVaultRaw}"`
+                )
+                .replace(
+                  'href="https://testnet.bscscan.com/address/0x1602f94cB0e3A989F2C6e3bAd99c2C85b21860f3#writeContract"',
+                  `href="https://bscscan.com/address/${mainnetVaultRaw}#writeContract"`
+                );
+              fs.writeFileSync(gpHtmlPath, html, "utf8");
             }
           }
         },

@@ -710,7 +710,7 @@ wallet:
   noWallet: No Sirius Account yet?
   backupOldWallet: Backup old wallet
   numberOfAccounts: Number of Accounts
-  passwordErrMsg: 'Min. length 8'
+  passwordErrMsg: 'Min. length 12'
   privateKeyDescription: >-
     Restore your existing Sirius Wallet, import a private key from
     another service or create a new wallet.

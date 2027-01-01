@@ -189,3 +189,31 @@ test('rc-11 (Hunt #22 I-4 & Hunt #25 V-1..V-4 + Welcome Gas UI): required curren
   );
   assert.ok(bridgeModalSrc.includes('welcomeGasXpx'), 'BscBridgeModal must display dynamic welcomeGasXpx notice');
 });
+
+test('Stage 7.6: Sirius Mainnet first with 4 official API nodes (incl. lyrasithara), 12-char password hints & empty-book UI labels', () => {
+  const profiles = JSON.parse(fs.readFileSync(path.join(ROOT, 'public/chainProfile.json'), 'utf8'));
+  const keys = Object.keys(profiles);
+  assert.strictEqual(keys[0], 'Sirius Mainnet', 'Sirius Mainnet must be the first default network profile');
+  assert.ok(
+    profiles['Sirius Mainnet'].apiNodes.includes('lyrasithara.xpxsirius.io'),
+    'Sirius Mainnet chainProfile must include lyrasithara.xpxsirius.io'
+  );
+  assert.ok(
+    profiles['Sirius Mainnet'].apiNodes.includes('arcturus.xpxsirius.io'),
+    'Sirius Mainnet chainProfile must include arcturus.xpxsirius.io'
+  );
+
+  for (const loc of ['en.yaml', 'es.yaml', 'ru.yaml', 'zh.yaml']) {
+    const src = fs.readFileSync(path.join(ROOT, 'src/assets/locales', loc), 'utf8');
+    assert.ok(!src.includes("passwordErrMsg: 'Min. length 8'") && !src.includes("passwordErrMsg: '最小长度8'"), `${loc} must not display outdated 8-char password hint`);
+    assert.ok(src.includes('12'), `${loc} must advertise 12-char minimum password length`);
+  }
+
+  const clobSrc = fs.readFileSync(
+    path.join(ROOT, 'src/modules/services/submodule/clob/views/ViewClobExchange.vue'),
+    'utf8'
+  );
+  assert.ok(clobSrc.includes('Spread: —'), 'Empty order book must show "Spread: —"');
+  assert.ok(clobSrc.includes('No liquidity'), 'Empty bid/ask ratio bar must show "No liquidity"');
+  assert.ok(clobSrc.includes('!hasConfirmedTrades'), 'Header price must label indicative reference price when 0 trades exist');
+});

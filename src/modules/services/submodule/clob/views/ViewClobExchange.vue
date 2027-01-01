@@ -101,7 +101,16 @@
         </span>
 
         <div class="stat-item main-price mobile-hide">
-          <span class="stat-val font-mono stat-price-white">{{ formatCleanPrice(currentPrice) }}</span>
+          <div class="flex items-center gap-1.5">
+            <span class="stat-val font-mono stat-price-white">{{ formatCleanPrice(currentPrice) }}</span>
+            <span
+              v-if="!hasConfirmedTrades"
+              class="font-mono text-[10px] font-semibold uppercase px-1.5 py-0.5 rounded border border-slate-600/80 bg-slate-800/80 text-slate-300"
+              title="Indicative reference price — no confirmed Sirius L1 trades in the current lookback window yet"
+            >
+              Ref
+            </span>
+          </div>
           <span class="stat-change font-mono" :class="change24h >= 0 ? 'up' : 'down'">
             {{ change24h > 0 ? `+${change24h.toFixed(2)}%` : `${change24h.toFixed(2)}%` }}
           </span>
@@ -553,7 +562,8 @@
               >
                 Crossed
               </span>
-              <span v-else class="text-xs font-mono text-slate-400">Spread: {{ spreadPct }}%</span>
+              <span v-else-if="hasTwoSidedBook" class="text-xs font-mono text-slate-400">Spread: {{ spreadPct }}%</span>
+              <span v-else class="text-xs font-mono text-slate-400">Spread: —</span>
             </div>
 
             <!-- Bids (Green / Buy Orders) - Rows nearest the spread -->
@@ -579,11 +589,16 @@
 
             <!-- Dribbble-Style Bid / Ask Ratio Pills -->
             <div class="ob-ratio-footer">
-              <div class="ratio-pill ratio-bid" :style="{ flex: `${bidRatioPercent} 1 0%` }">
-                <span>{{ bidRatioPercent.toFixed(1) }}%</span>
-              </div>
-              <div class="ratio-pill ratio-ask" :style="{ flex: `${askRatioPercent} 1 0%` }">
-                <span>{{ askRatioPercent.toFixed(1) }}%</span>
+              <template v-if="hasAnyBookLiquidity">
+                <div class="ratio-pill ratio-bid" :style="{ flex: `${bidRatioPercent} 1 0%` }">
+                  <span>{{ bidRatioPercent.toFixed(1) }}%</span>
+                </div>
+                <div class="ratio-pill ratio-ask" :style="{ flex: `${askRatioPercent} 1 0%` }">
+                  <span>{{ askRatioPercent.toFixed(1) }}%</span>
+                </div>
+              </template>
+              <div v-else class="ratio-pill ratio-empty">
+                <span>No liquidity</span>
               </div>
             </div>
           </div>
@@ -1183,7 +1198,12 @@
           <div class="panel-header flex justify-between items-center">
             <span class="font-bold text-slate-200 text-xs">Order Book</span>
             <div class="text-[11px] font-mono text-slate-400">
-              Spread: <span class="text-slate-200">{{ formatCleanPrice(spread) }}</span> ({{ spreadPct }}%)
+              <template v-if="hasTwoSidedBook">
+                Spread: <span class="text-slate-200">{{ formatCleanPrice(spread) }}</span> ({{ spreadPct }}%)
+              </template>
+              <template v-else>
+                Spread: <span class="text-slate-300">—</span>
+              </template>
             </div>
           </div>
           <div class="ob-table-header px-3 py-1.5 text-[11px] text-slate-400 grid grid-cols-3 border-b border-slate-800">
@@ -1219,7 +1239,8 @@
             >
               Crossed
             </span>
-            <span v-else class="text-xs text-slate-400 font-mono">Spread: {{ spreadPct }}%</span>
+            <span v-else-if="hasTwoSidedBook" class="text-xs text-slate-400 font-mono">Spread: {{ spreadPct }}%</span>
+            <span v-else class="text-xs text-slate-400 font-mono">Spread: —</span>
           </div>
           <!-- Full Bids List -->
           <div class="mobile-full-ob-list">
@@ -2246,7 +2267,7 @@ async function fetchOnChainBalances() {
 
   // 2. Direct fallback to Sirius Testnet 2 / Mainnet REST Node
   try {
-    let nodeEndpoint = networkState.selectedAPIEndpoint || (getActiveNetworkId() === 184 ? 'https://betelgeuse.xpxsirius.io' : 'api-2.testnet2.xpxsirius.io');
+    let nodeEndpoint = networkState.selectedAPIEndpoint || (getActiveNetworkId() === 184 ? 'https://arcturus.xpxsirius.io' : 'api-2.testnet2.xpxsirius.io');
     if (getActiveNetworkId() === 184 && (!networkState.selectedAPIEndpoint || networkState.selectedAPIEndpoint.includes('testnet'))) {
       nodeEndpoint = 'https://betelgeuse.xpxsirius.io';
     }
@@ -2432,6 +2453,10 @@ const spreadPct = computed(() => {
 const isBookCrossed = computed(() => {
   return bids.value.length > 0 && asks.value.length > 0 && bids.value[0].price >= asks.value[0].price;
 });
+
+const hasTwoSidedBook = computed(() => bids.value.length > 0 && asks.value.length > 0);
+const hasAnyBookLiquidity = computed(() => bids.value.length > 0 || asks.value.length > 0);
+const hasConfirmedTrades = computed(() => trades.value.length > 0);
 
 const bestBidPrice = computed(() => {
   return bids.value.length ? bids.value[0].price : currentPrice.value;
@@ -4091,9 +4116,9 @@ function initTradingViewChart() {
     height,
     layout: {
       background: { type: ColorType.Solid, color: '#131C28' },
-      textColor: '#B5C0CC',
+      textColor: '#CBD5E1',
       fontFamily: 'system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif',
-      fontSize: 12,
+      fontSize: 13,
     },
     grid: {
       vertLines: { color: 'rgba(45, 59, 77, 0.55)', style: 1 },
@@ -5067,18 +5092,18 @@ onUnmounted(() => {
   display: flex;
   align-items: center;
   gap: 8px;
-  background: var(--dex-field);
-  border: 1px solid var(--dex-divider);
-  padding: 5px 12px;
+  background: var(--dex-raised);
+  border: 1px solid #3B4C63;
+  padding: 6px 13px;
   border-radius: var(--dex-radius);
-  font-size: 12px;
+  font-size: 13px;
   font-variant-numeric: tabular-nums lining-nums;
   color: var(--dex-secondary);
 }
 
 .wallet-balance-area .bal-val {
-  color: var(--dex-text);
-  font-weight: 600;
+  color: #F8FAFC;
+  font-weight: 700;
 }
 
 .wallet-balance-area .bal-sep {
@@ -6503,6 +6528,14 @@ onUnmounted(() => {
   background: #2A1419;
   border: 1px solid var(--dex-sell);
   color: var(--dex-sell);
+}
+
+.ratio-empty {
+  flex: 1 1 100%;
+  background: var(--dex-raised);
+  border: 1px solid var(--dex-divider);
+  color: var(--dex-secondary);
+  font-weight: 600;
 }
 
 /* Modal Styling */
