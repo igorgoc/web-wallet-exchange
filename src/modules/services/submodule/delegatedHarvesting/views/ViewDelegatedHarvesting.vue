@@ -1298,10 +1298,12 @@ const activeNodeName = computed(() => {
 
 const CSP_ALLOWED_CONNECT_ORIGINS = new Set<string>([
   "https://sirius-server.tail4843ae.ts.net",
-  "https://betelgeuse.xpxsirius.io",
-  "https://betelgeuse.xpxsirius.io:3000",
   "https://arcturus.xpxsirius.io",
   "https://arcturus.xpxsirius.io:3000",
+  "https://lyrasithara.xpxsirius.io",
+  "https://lyrasithara.xpxsirius.io:3000",
+  "https://betelgeuse.xpxsirius.io",
+  "https://betelgeuse.xpxsirius.io:3000",
   "https://aldebaran.xpxsirius.io",
   "https://aldebaran.xpxsirius.io:3000",
   "https://api-1.testnet2.xpxsirius.io",

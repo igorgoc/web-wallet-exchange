@@ -82,13 +82,36 @@ assert.ok(
   '[verify_dist] dist/guardian-pause.html still links to testnet.bscscan.com'
 );
 
-// 3. dist/chainProfile.json assertions
+// 3. dist/chainProfile.json, dist/_headers CSP & dist/configuration.js assertions
 const profileKeys = Object.keys(profiles);
 assert.strictEqual(profileKeys[0], 'Sirius Mainnet', '[verify_dist] dist/chainProfile.json must place Sirius Mainnet first');
 assert.ok(
   profiles['Sirius Mainnet'].apiNodes.includes('arcturus.xpxsirius.io') &&
     profiles['Sirius Mainnet'].apiNodes.includes('lyrasithara.xpxsirius.io'),
   '[verify_dist] dist/chainProfile.json Sirius Mainnet must include arcturus and lyrasithara'
+);
+
+const headersPath = path.join(DIST, '_headers');
+assert.ok(fs.existsSync(headersPath), '[verify_dist] Missing dist/_headers');
+const headersSrc = fs.readFileSync(headersPath, 'utf8');
+for (const origin of [
+  'https://arcturus.xpxsirius.io',
+  'wss://arcturus.xpxsirius.io',
+  'https://lyrasithara.xpxsirius.io',
+  'wss://lyrasithara.xpxsirius.io',
+]) {
+  assert.ok(
+    headersSrc.includes(origin),
+    `[verify_dist] dist/_headers CSP connect-src missing required Mainnet Sirius origin ${origin}`
+  );
+}
+
+const configPath = path.join(DIST, 'configuration.js');
+assert.ok(fs.existsSync(configPath), '[verify_dist] Missing dist/configuration.js');
+const configSrc = fs.readFileSync(configPath, 'utf8');
+assert.ok(
+  configSrc.includes('"arcturus.xpxsirius.io"') && configSrc.includes('"lyrasithara.xpxsirius.io"'),
+  '[verify_dist] dist/configuration.js must include arcturus.xpxsirius.io and lyrasithara.xpxsirius.io'
 );
 
 // 4. Offline VM behavioral check of generated dist/guardian-pause.js on BSC Mainnet (0x38 / Chain 56)
