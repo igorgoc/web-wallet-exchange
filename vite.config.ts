@@ -9,6 +9,9 @@ import { nodePolyfills } from "vite-plugin-node-polyfills";
 
 export default defineConfig(({ command, mode }) => {
   const env = loadEnv(mode, process.cwd(), "VITE_");
+  const TESTNET_VAULT_ADDR = "0x1602f94cB0e3A989F2C6e3bAd99c2C85b21860f3";
+  const effectiveNodeEnv = String(env.VITE_NODE_ENV || process.env.VITE_NODE_ENV || mode || "").trim().toLowerCase();
+  const isProductionBuild = command === "build" && effectiveNodeEnv === "production";
   let publicPath = "/";
 
   switch (env.VITE_NODE_ENV) {
@@ -22,6 +25,14 @@ export default defineConfig(({ command, mode }) => {
       publicPath = "/";
       break;
   }
+
+  function replaceRequired(src: string, needle: string, replacement: string, label: string): string {
+    if (!src.includes(needle)) {
+      throw new Error(`[FAIL-CLOSED BUILD] Expected replacement target not found for ${label}`);
+    }
+    return src.replace(needle, replacement);
+  }
+
   return {
     define: {
       BUILD_YEAR :new Date().getFullYear()
@@ -34,6 +45,17 @@ export default defineConfig(({ command, mode }) => {
           const distDir = path.resolve(__dirname, "dist");
           const mainnetApiRaw = String(env.VITE_CLOB_MAINNET_API_URL || process.env.VITE_CLOB_MAINNET_API_URL || "").trim();
           const mainnetVaultRaw = String(env.VITE_BSC_MAINNET_VAULT_ADDRESS || process.env.VITE_BSC_MAINNET_VAULT_ADDRESS || "").trim();
+          const hasValidMainnetVault =
+            /^0x[0-9a-fA-F]{40}$/.test(mainnetVaultRaw) &&
+            !/^0x0{40}$/i.test(mainnetVaultRaw) &&
+            mainnetVaultRaw.toLowerCase() !== TESTNET_VAULT_ADDR.toLowerCase();
+
+          // Fail closed on production builds if VITE_BSC_MAINNET_VAULT_ADDRESS is missing, invalid, or Testnet!
+          if (isProductionBuild && !hasValidMainnetVault) {
+            throw new Error(
+              `[FAIL-CLOSED BUILD] Production build requires a valid non-zero Mainnet VITE_BSC_MAINNET_VAULT_ADDRESS (got "${mainnetVaultRaw || "<empty>"}").`
+            );
+          }
 
           // 1. Inject VITE_CLOB_MAINNET_API_URL https:// + wss:// origins into dist/_headers CSP connect-src!
           if (mainnetApiRaw) {
@@ -57,35 +79,45 @@ export default defineConfig(({ command, mode }) => {
             } catch (_) {}
           }
 
-          // 2. Inject VITE_BSC_MAINNET_VAULT_ADDRESS into dist/guardian-pause.js & default dist/guardian-pause.html to Mainnet (56)!
-          if (/^0x[0-9a-fA-F]{40}$/.test(mainnetVaultRaw) && !/^0x0{40}$/i.test(mainnetVaultRaw)) {
+          // 2. Fail-closed injection of VITE_BSC_MAINNET_VAULT_ADDRESS into dist/guardian-pause.{js,html}
+          if (hasValidMainnetVault) {
             const gpPath = path.join(distDir, "guardian-pause.js");
-            if (fs.existsSync(gpPath)) {
-              let gp = fs.readFileSync(gpPath, "utf8");
-              gp = gp.replace(
-                "defaultVault: '',",
-                `defaultVault: '${mainnetVaultRaw}',`
-              );
-              fs.writeFileSync(gpPath, gp, "utf8");
+            if (!fs.existsSync(gpPath)) {
+              throw new Error("[FAIL-CLOSED BUILD] dist/guardian-pause.js is missing");
             }
+            const gpSrc = fs.readFileSync(gpPath, "utf8");
+            const gpOut = replaceRequired(
+              gpSrc,
+              "defaultVault: '',",
+              `defaultVault: '${mainnetVaultRaw}',`,
+              "dist/guardian-pause.js Mainnet defaultVault"
+            );
+            fs.writeFileSync(gpPath, gpOut, "utf8");
+
             const gpHtmlPath = path.join(distDir, "guardian-pause.html");
-            if (fs.existsSync(gpHtmlPath)) {
-              let html = fs.readFileSync(gpHtmlPath, "utf8");
-              html = html
-                .replace(
-                  '<option value="97" selected>BSC Testnet (Chain ID 97)</option>\n      <option value="56">BSC Mainnet (Chain ID 56)</option>',
-                  '<option value="56" selected>BSC Mainnet (Chain ID 56)</option>\n      <option value="97">BSC Testnet (Chain ID 97)</option>'
-                )
-                .replace(
-                  'value="0x1602f94cB0e3A989F2C6e3bAd99c2C85b21860f3"',
-                  `value="${mainnetVaultRaw}"`
-                )
-                .replace(
-                  'href="https://testnet.bscscan.com/address/0x1602f94cB0e3A989F2C6e3bAd99c2C85b21860f3#writeContract"',
-                  `href="https://bscscan.com/address/${mainnetVaultRaw}#writeContract"`
-                );
-              fs.writeFileSync(gpHtmlPath, html, "utf8");
+            if (!fs.existsSync(gpHtmlPath)) {
+              throw new Error("[FAIL-CLOSED BUILD] dist/guardian-pause.html is missing");
             }
+            let html = fs.readFileSync(gpHtmlPath, "utf8");
+            html = replaceRequired(
+              html,
+              '<option value="97" selected>BSC Testnet (Chain ID 97)</option>\n      <option value="56">BSC Mainnet (Chain ID 56)</option>',
+              '<option value="56" selected>BSC Mainnet (Chain ID 56)</option>\n      <option value="97">BSC Testnet (Chain ID 97)</option>',
+              "dist/guardian-pause.html Mainnet Chain 56 default <option>"
+            );
+            html = replaceRequired(
+              html,
+              `value="${TESTNET_VAULT_ADDR}"`,
+              `value="${mainnetVaultRaw}"`,
+              "dist/guardian-pause.html Mainnet vaultInput default value"
+            );
+            html = replaceRequired(
+              html,
+              `href="https://testnet.bscscan.com/address/${TESTNET_VAULT_ADDR}#writeContract"`,
+              `href="https://bscscan.com/address/${mainnetVaultRaw}#writeContract"`,
+              "dist/guardian-pause.html Mainnet BscScan WriteContract backup link"
+            );
+            fs.writeFileSync(gpHtmlPath, html, "utf8");
           }
         },
       },

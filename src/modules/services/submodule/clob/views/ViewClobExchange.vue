@@ -1563,6 +1563,7 @@ import { ref, reactive, computed, onMounted, onUnmounted, watch, nextTick } from
 import { useRouter, useRoute } from 'vue-router';
 import { walletState } from '@/state/walletState';
 import { networkState } from '@/state/networkState';
+import { fetchFreshSiriusFallbackBalances } from '@/util/siriusBalanceFallback';
 import {
   Account,
   Password,
@@ -2265,71 +2266,33 @@ async function fetchOnChainBalances() {
     } catch (_) {}
   }
 
-  // 2. Direct fallback to Sirius Testnet 2 / Mainnet REST Node
+  // 2. S76-L-01: Freshness- and network-aware fallback across approved Sirius REST nodes
   try {
-    let nodeEndpoint = networkState.selectedAPIEndpoint || (getActiveNetworkId() === 184 ? 'https://arcturus.xpxsirius.io' : 'api-2.testnet2.xpxsirius.io');
-    if (getActiveNetworkId() === 184 && (!networkState.selectedAPIEndpoint || networkState.selectedAPIEndpoint.includes('testnet'))) {
-      nodeEndpoint = 'https://betelgeuse.xpxsirius.io';
-    }
-    if (!nodeEndpoint.startsWith('http://') && !nodeEndpoint.startsWith('https://')) {
-      const proto = window.location.protocol === 'https:' ? 'https' : 'http';
-      nodeEndpoint = `${proto}://${nodeEndpoint}`;
-    }
-    nodeEndpoint = nodeEndpoint.replace(/\/+$/, '');
-    if (nodeEndpoint.startsWith('https://') && nodeEndpoint.endsWith(':3000')) {
-      nodeEndpoint = nodeEndpoint.replace(':3000', '');
-    }
+    const activeNetId = getActiveNetworkId();
+    const isMainnet = activeNetId === 184;
+    const env = (typeof import.meta !== 'undefined' && (import.meta as any).env) || {};
+    const useSynced = runtimeMosaicsNetworkId.value === activeNetId;
+    const xpxHex = (useSynced && runtimeXpxMosaicId.value)
+      || (isMainnet ? '402B2F579FAEBC59' : '13BFC518E40549D7');
+    const usdtHex = (useSynced && runtimeUsdtMosaicId.value)
+      || (isMainnet ? String(env.VITE_SIRIUS_MAINNET_USDT_MOSAIC_ID || '').trim().toUpperCase() : '4430AEFEF7E15D0C');
+    const bnbHex = (useSynced && runtimeBnbMosaicId.value)
+      || (isMainnet ? String(env.VITE_SIRIUS_MAINNET_BNB_MOSAIC_ID || '').trim().toUpperCase() : '3CC1D3CE7447B6F9');
 
-    const res = await fetch(`${nodeEndpoint}/account/${rawAddr}`);
+    const proto: 'https' | 'http' =
+      typeof window !== 'undefined' && window.location && window.location.protocol === 'http:' ? 'http' : 'https';
+    const fallbackRes = await fetchFreshSiriusFallbackBalances({
+      address: rawAddr,
+      networkId: activeNetId,
+      selectedEndpoint: networkState.selectedAPIEndpoint || '',
+      mosaicIds: { xpx: xpxHex, usdt: usdtHex, bnb: bnbHex },
+      protocol: proto,
+    });
     if (isStale()) return;
-    if (res.ok) {
-      const data = await res.json();
-      if (isStale()) return;
-      const mosaics = data.account?.mosaics || [];
-      const activeNetId = getActiveNetworkId();
-      const isMainnet = activeNetId === 184;
-      const env = (typeof import.meta !== 'undefined' && (import.meta as any).env) || {};
-      const useSynced = runtimeMosaicsNetworkId.value === activeNetId;
-      const xpxHex = (useSynced && runtimeXpxMosaicId.value)
-        || (isMainnet ? '402B2F579FAEBC59' : '13BFC518E40549D7');
-      const usdtHex = (useSynced && runtimeUsdtMosaicId.value)
-        || (isMainnet ? String(env.VITE_SIRIUS_MAINNET_USDT_MOSAIC_ID || '').trim().toUpperCase() : '4430AEFEF7E15D0C');
-      const bnbHex = (useSynced && runtimeBnbMosaicId.value)
-        || (isMainnet ? String(env.VITE_SIRIUS_MAINNET_BNB_MOSAIC_ID || '').trim().toUpperCase() : '3CC1D3CE7447B6F9');
-
-      let foundXpx = 0;
-      let foundUsdt = 0;
-      let foundBnb = 0;
-
-      for (const m of mosaics) {
-        let idHex = '';
-        if (Array.isArray(m.id) && m.id.length === 2) {
-          const low = (m.id[0] >>> 0).toString(16).padStart(8, '0');
-          const high = (m.id[1] >>> 0).toString(16).padStart(8, '0');
-          idHex = (high + low).toUpperCase();
-        } else if (typeof m.id === 'string') {
-          idHex = m.id.toUpperCase().replace(/^0X/, '');
-        }
-
-        let amountAtomic = BigInt(0);
-        if (Array.isArray(m.amount) && m.amount.length === 2) {
-          amountAtomic = (BigInt(m.amount[1] >>> 0) << BigInt(32)) | BigInt(m.amount[0] >>> 0);
-        } else if (typeof m.amount === 'string' && /^\d+$/.test(m.amount)) {
-          amountAtomic = BigInt(m.amount);
-        } else {
-          const n = Math.max(0, Math.trunc(Number(m.amount || 0)));
-          amountAtomic = Number.isFinite(n) ? BigInt(n) : BigInt(0);
-        }
-
-        const amt = Number(amountAtomic) / 1_000_000;
-        if (xpxHex && idHex === xpxHex) foundXpx = amt;
-        else if (usdtHex && idHex === usdtHex) foundUsdt = amt;
-        else if (bnbHex && idHex === bnbHex) foundBnb = amt;
-      }
-
-      onChainXpx.value = foundXpx;
-      onChainUsdt.value = foundUsdt;
-      onChainBnb.value = foundBnb;
+    if (fallbackRes.ok && fallbackRes.balances) {
+      onChainXpx.value = fallbackRes.balances.xpx;
+      onChainUsdt.value = fallbackRes.balances.usdt;
+      onChainBnb.value = fallbackRes.balances.bnb;
       isOnChainFetched.value = true;
       if (activeAccount.value) {
         (activeAccount.value as any).balance = onChainXpx.value;

@@ -4,7 +4,8 @@
   "private": true,
   "scripts": {
     "dev": "vite ",
-    "build": "cross-env VITE_NODE_ENV=production NODE_OPTIONS=--max-old-space-size=4096 vite build",
+    "build": "cross-env VITE_NODE_ENV=production NODE_OPTIONS=--max-old-space-size=4096 vite build && node scripts/verify_dist.js",
+    "verify:dist": "node scripts/verify_dist.js",
     "build:typecheck": "cross-env VITE_NODE_ENV=production NODE_OPTIONS=--max-old-space-size=4096 run-p type-check build-only",
     "build-development": "cross-env VITE_NODE_ENV=development NODE_OPTIONS=--max-old-space-size=4096 run-p type-check build-only",
     "build-staging": "cross-env VITE_NODE_ENV=staging  NODE_OPTIONS=--max-old-space-size=4096 run-p type-check build-only",
@@ -13,7 +14,7 @@
     "type-check": "vue-tsc --noEmit",
     "lint": "eslint . --ext .vue,.js,.jsx,.cjs,.mjs,.ts,.tsx,.cts,.mts --fix --ignore-path .gitignore",
     "test": "npx nightwatch --config tests/config/nightwatch.conf.js --headless --no-sandbox tests",
-    "test:unit": "node --test tests/unit/delegated_staking.test.js tests/unit/wallet_logic.test.js tests/unit/trading_session_security.test.js tests/unit/guardian_pause.test.js tests/unit/keystore_kdf.test.js tests/unit/atomic_password_change.test.js",
+    "test:unit": "node --test tests/unit/delegated_staking.test.js tests/unit/wallet_logic.test.js tests/unit/trading_session_security.test.js tests/unit/guardian_pause.test.js tests/unit/keystore_kdf.test.js tests/unit/atomic_password_change.test.js tests/unit/sirius_balance_fallback.test.js",
     "test:perf": "node tests/perf/perf_benchmark.mjs"
   },
   "dependencies": {

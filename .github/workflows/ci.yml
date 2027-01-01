@@ -2,7 +2,7 @@ name: Wallet CI (Type-Check, Unit Tests & Build)
 
 on:
   push:
-    branches: [main, 'fix/**', 'rc/**']
+    branches: [main, 'fix/**', 'feat/**', 'rc/**']
   pull_request:
     branches: [main]
 
@@ -21,4 +21,8 @@ jobs:
       - run: npm ci
       - run: npm run type-check
       - run: npm run test:unit
-      - run: npm run build
+      - run: node scripts/test_l1_quote_binding.mjs
+      - name: Production fail-closed build & dist artifact verification
+        env:
+          VITE_BSC_MAINNET_VAULT_ADDRESS: '0xBE370b017659058f83b2Ccf36C7980e086AF65a6'
+        run: npm run build
